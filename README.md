@@ -27,7 +27,7 @@ No game files are included. You need your own copy of the game from **GOG**.
    "Build tools are ready".
 3. Drag the GOG installer `.exe` (keep its `.bin` files in the same folder) or your game folder
    onto the window.
-4. Wait. Analysing and translating the game takes roughly 30 to 60 minutes. Your Mac stays awake
+4. Wait. Analysing and translating the game takes roughly 45 to 90 minutes. Your Mac stays awake
    while it works.
 5. Click **Play**. You'll find the game in `~/Applications/Batman Arkham Origins` (you can change
    this folder in the installer before you start).

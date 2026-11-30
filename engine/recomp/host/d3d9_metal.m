@@ -637,15 +637,10 @@ static void pso_archive_init(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *dir = [[fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"ArkhamOrigins" isDirectory:YES];
     [fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-    pso_archive_url = [dir URLByAppendingPathComponent:@"pipelines.metalarchive"];
-    NSError *e = nil;
-    if ([fm fileExistsAtPath:pso_archive_url.path]) {
-        MTLBinaryArchiveDescriptor *ad = [MTLBinaryArchiveDescriptor new]; ad.url = pso_archive_url;
-        pso_archive_old = [dev newBinaryArchiveWithDescriptor:ad error:&e];
-        if (!pso_archive_old) fprintf(stderr, "[metal] pipeline cache unreadable (%s); rebuilding it\n", e.localizedDescription.UTF8String);
-    }
-    pso_archive = [dev newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:&e];
-    if (!pso_archive) fprintf(stderr, "[metal] no pipeline cache: %s\n", e.localizedDescription.UTF8String);
+    // No MTLBinaryArchive: Metal deserializes a large one far too slowly (a 56 MB archive took over a minute,
+    // blocking start-up on a black screen). The background pre-build below compiles every recorded pipeline,
+    // and those compiles hit macOS's own Metal shader cache, so later sessions are warm without it.
+    [fm removeItemAtURL:[dir URLByAppendingPathComponent:@"pipelines.metalarchive"] error:NULL];   // from earlier builds
     recipe_load_and_prewarm(dir);
     if (pso_archive) atexit(pso_archive_save_at_exit);
 }

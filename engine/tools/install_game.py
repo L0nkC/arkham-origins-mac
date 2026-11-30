@@ -27,8 +27,13 @@ GHIDRA_SCRIPTS = TOOLS / 'ghidra'
 DATA = TOOLS / 'data'
 
 EXE_SHA256 = 'ccf09da52f91bb4a308377de036676288f177c499035f4771f5c315b57049703'   # GOG build 37592
-# game DLLs that are translated to native code (the rest of the game DLLs run through the interpreter)
-TRANSLATED_DLLS = ['msvcr100.dll', 'PhysXExtensions.dll', 'ApexFrameworkCHECKED_x86.dll', 'common.dll']
+# game DLLs that are translated to native code. The PhysX/APEX physics run every frame (cloth, particles,
+# destruction, ragdolls); left in the interpreter they made combat lag badly.
+TRANSLATED_DLLS = ['msvcr100.dll', 'PhysXExtensions.dll', 'ApexFrameworkCHECKED_x86.dll', 'common.dll',
+                   'APEX_ParticlesCHECKED_x86.dll', 'APEX_ClothingCHECKED_x86.dll', 'APEX_DestructibleCHECKED_x86.dll',
+                   'APEX_TurbulenceFSCHECKED_x86.dll', 'PhysXCore.dll', 'APEX_LegacyCHECKED_x86.dll',
+                   'APEX_Framework_Legacy_x86.dll', 'PhysXCooking.dll', 'NxCharacter.dll', 'PhysXLoader.dll',
+                   'PhysXDevice.dll']
 STEPS = ['Checking this Mac', 'Getting the game files', 'Checking the game files', 'Preparing game libraries',
          'Analysing the game (this is the long part)', 'Analysing the game libraries', 'Translating to native code',
          'Building the app', 'Finishing']

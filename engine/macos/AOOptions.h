@@ -26,6 +26,7 @@ typedef struct {
     int maxFps;
     BOOL vsync;
     int lsfgMode;
+    BOOL metalHUD;               // Apple's Metal performance HUD
 } AOLaunchSettings;
 
 void AOApplyIniSettings(NSMutableArray<NSString *> *lines,

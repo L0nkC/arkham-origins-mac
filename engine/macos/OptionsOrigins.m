@@ -19,6 +19,7 @@ typedef struct {
     AODisplayMode displayMode;
     int maxFps;                  // 0 = unlocked (VSync then has no effect)
     BOOL vsync;
+    BOOL metalHUD;
     BOOL skipLauncher;
 } OriginsOptions;
 
@@ -36,6 +37,7 @@ static OriginsOptions loadOptions(void) {
     o.maxFps = intPref(@"MaxFPS", 60);
     if (o.maxFps != 0 && o.maxFps != 30 && o.maxFps != 60 && o.maxFps != 90 && o.maxFps != 120) o.maxFps = 60;
     o.vsync = intPref(@"VSync", 1) != 0;
+    o.metalHUD = intPref(@"MetalHUD", 0) != 0;
     o.skipLauncher = intPref(@"SkipLauncher", 0) != 0;
     return o;
 }
@@ -49,13 +51,14 @@ static void saveOptions(OriginsOptions o) {
     [ud setInteger:o.displayMode forKey:prefKey(@"DisplayMode")];
     [ud setInteger:o.maxFps forKey:prefKey(@"MaxFPS")];
     [ud setBool:o.vsync forKey:prefKey(@"VSync")];
+    [ud setBool:o.metalHUD forKey:prefKey(@"MetalHUD")];
     [ud setBool:o.skipLauncher forKey:prefKey(@"SkipLauncher")];
     [ud synchronize];
 }
 
 static AOLaunchSettings launchSettings(OriginsOptions o) {
     // the window/output stage runs at full display size; the game's own resolution goes through ORIGINS_RES
-    return (AOLaunchSettings){100, o.upscaler, o.antiAliasing, o.displayMode, o.maxFps, o.vsync, 0};
+    return (AOLaunchSettings){100, o.upscaler, o.antiAliasing, o.displayMode, o.maxFps, o.vsync, 0, o.metalHUD};
 }
 
 @interface AOOptionsController ()
@@ -65,7 +68,7 @@ static AOLaunchSettings launchSettings(OriginsOptions o) {
 @property (nonatomic, strong) NSPopUpButton *displayPopup, *resPopup, *upscalerPopup, *aaPopup, *fpsPopup;
 @property (nonatomic) OriginsOptions chosen;
 @property (nonatomic) BOOL hasChosen;
-@property (nonatomic, strong) NSButton *vsyncCheck, *skipCheck;
+@property (nonatomic, strong) NSButton *vsyncCheck, *hudCheck, *skipCheck;
 @end
 
 @implementation AOOptionsController
@@ -151,6 +154,8 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
                           o.maxFps, self, @selector(fpsChanged:));
     self.vsyncCheck = [NSButton checkboxWithTitle:@"VSync" target:nil action:NULL];
     self.vsyncCheck.state = o.vsync ? NSControlStateValueOn : NSControlStateValueOff;
+    self.hudCheck = [NSButton checkboxWithTitle:@"Show performance overlay (Metal HUD)" target:nil action:NULL];
+    self.hudCheck.state = o.metalHUD ? NSControlStateValueOn : NSControlStateValueOff;
     [self fpsChanged:nil];
     self.skipCheck = [NSButton checkboxWithTitle:@"Don't show this window again (hold ⌥ Option while opening to bring it back)" target:nil action:NULL];
     self.skipCheck.state = o.skipLauncher ? NSControlStateValueOn : NSControlStateValueOff;
@@ -163,6 +168,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
         @[label(@"Extra anti-aliasing:"), self.aaPopup],
         @[label(@"Frame limit:"), self.fpsPopup],
         @[[NSGridCell emptyContentView], self.vsyncCheck],
+        @[[NSGridCell emptyContentView], self.hudCheck],
     ]];
     grid.rowSpacing = 10; grid.columnSpacing = 10;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
@@ -207,6 +213,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     o.antiAliasing = (int)self.aaPopup.selectedItem.tag;
     o.maxFps = (int)self.fpsPopup.selectedItem.tag;
     o.vsync = self.vsyncCheck.state == NSControlStateValueOn;
+    o.metalHUD = self.hudCheck.state == NSControlStateValueOn;
     o.skipLauncher = self.skipCheck.state == NSControlStateValueOn;
     saveOptions(o);
     self.chosen = o; self.hasChosen = YES;

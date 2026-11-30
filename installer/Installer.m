@@ -118,7 +118,7 @@ static NSString *ToolPath(void) {
     title.font = [NSFont systemFontOfSize:20 weight:NSFontWeightBold];
     NSTextField *intro = [NSTextField wrappingLabelWithString:
         @"This builds a native Mac version of the game from your own GOG copy. No game files are included or downloaded: "
-        @"everything is made on this Mac from your copy. It takes about 30–60 minutes."];
+        @"everything is made on this Mac from your copy. It takes about 45–90 minutes."];
     intro.textColor = NSColor.secondaryLabelColor;
     [intro.widthAnchor constraintEqualToConstant:560].active = YES;
 

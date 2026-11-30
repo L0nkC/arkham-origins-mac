@@ -1,3 +1,5 @@
+#include <mach-o/dyld.h>
+#include <unistd.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreHaptics/CoreHaptics.h>
@@ -924,6 +926,15 @@ static NSString *exeHash(NSURL *url) {
         if (pad.buttonX.isPressed) state.buttons |= 0x4000;
         if (pad.buttonY.isPressed) state.buttons |= 0x8000;
     }
+    // Controller in use: hide the Mac pointer until the mouse moves again. Without this it stays over the
+    // game, since only mouse movement or a click inside the window captures (and hides) it.
+    if (pad && NSApp.isActive) {
+        static AOPadState last;
+        int active = state.buttons != last.buttons || state.left_trigger > 40 || state.right_trigger > 40 ||
+                     abs(state.lx) > 9000 || abs(state.ly) > 9000 || abs(state.rx) > 9000 || abs(state.ry) > 9000;
+        last = state;
+        if (active) [NSCursor setHiddenUntilMouseMoves:YES];
+    }
     ao_pad_physical_state(&state, pad != nil);
     [self updateRumbleForController:activeController];
 }
@@ -1150,7 +1161,9 @@ static NSString *exeHash(NSURL *url) {
                                                                   backingW:backingW
                                                                   backingH:backingH
                                                                  refreshHz:hz];
-    if ([self.optionsController shouldShowLauncher]) {
+    BOOL hudRestart = getenv("ORIGINS_HUD_RESTARTED") != NULL;   // already chose in the launcher before restart
+    unsetenv("ORIGINS_HUD_RESTARTED");
+    if (!hudRestart && [self.optionsController shouldShowLauncher]) {
         __weak typeof(self) weakSelf = self;
         self.optionsWindow = [self.optionsController presentWindowWithDelegate:self
                                                                         onPlay:^(AOLaunchSettings settings) {
@@ -1162,6 +1175,16 @@ static NSString *exeHash(NSURL *url) {
 }
 
 - (void)launchWithSettings:(AOLaunchSettings)settings {
+    // Metal reads MTL_HUD_ENABLED only once, early in the process (main() sets it from the saved pref; the
+    // layer's developerHUDProperties has no effect). If the launcher choice differs, restart once with it.
+    if (settings.metalHUD != (getenv("MTL_HUD_ENABLED") != NULL) && !getenv("ORIGINS_HUD_RESTARTED")) {
+        if (settings.metalHUD) setenv("MTL_HUD_ENABLED", "1", 1); else unsetenv("MTL_HUD_ENABLED");
+        setenv("ORIGINS_HUD_RESTARTED", "1", 1);
+        [NSUserDefaults.standardUserDefaults synchronize];
+        char exe[PATH_MAX]; uint32_t n = sizeof exe;
+        if (_NSGetExecutablePath(exe, &n) == 0) { char *args[] = { exe, NULL }; execv(exe, args); }
+        perror("[app] HUD restart failed");
+    }
     NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     CGFloat scale = self.screenScale ?: 2.0;
 
@@ -1410,6 +1433,11 @@ int main(int argc, char **argv) {
     (void)argc; (void)argv;
     @autoreleasepool {
         [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"ApplePersistenceIgnoreState"];
+        // Metal performance HUD: must be in the environment before Metal is first used in this process
+        if (!getenv("ORIGINS_HUD_RESTARTED")) {
+            if ([NSUserDefaults.standardUserDefaults boolForKey:@"OriginsMetalHUD"]) setenv("MTL_HUD_ENABLED", "1", 1);
+            else unsetenv("MTL_HUD_ENABLED");
+        }
         [NSApplication sharedApplication];
         const char *headless = getenv("AO_HEADLESS");
         [NSApp setActivationPolicy:(headless && headless[0] && headless[0] != '0')
