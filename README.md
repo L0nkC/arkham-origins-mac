@@ -1,0 +1,83 @@
+# Batman: Arkham Origins for Apple Silicon
+
+Play the PC version of **Batman: Arkham Origins** natively on an Apple Silicon Mac: no Wine,
+CrossOver, Rosetta or virtual machine. The game's x86 code is translated to native ARM64 code
+on your Mac, and its Direct3D 9 graphics run on Metal.
+
+No game files are included. You need your own copy of the game from **GOG**.
+
+## What you need
+
+- A Mac with Apple Silicon (M1 or newer), macOS 14 Sonoma or newer, 8 GB of memory or more
+  (16 GB recommended)
+- About 40 GB of free disk space if you start from the GOG installer, 20 GB if you already have
+  the game installed
+- Your GOG copy of Batman: Arkham Origins, either:
+  - the offline installer: `setup_batman_arkham_origins_1.0_(37592).exe` and its `.bin` files, or
+  - an installed copy of the game folder (from a Windows PC, for example)
+- Apple's Command Line Tools and [Homebrew](https://brew.sh). The installer checks for both and
+  installs the rest of the build tools for you (Ghidra, OpenJDK, the Unicorn engine, innoextract).
+
+## Install
+
+1. Download `Arkham-Origins-Installer.zip` from the [latest release](https://github.com/L0nkC/arkham-origins-mac/releases/latest), unzip it and open **Arkham Origins Installer**. The first time, macOS may say it can't check the app:
+   right-click it, choose **Open**, then **Open** again. If that's not offered, go to
+   **System Settings → Privacy & Security** and click **Open Anyway**.
+2. If the window asks for tools, click **Install** / **Install Tools** and wait until it says
+   "Build tools are ready".
+3. Drag the GOG installer `.exe` (keep its `.bin` files in the same folder) or your game folder
+   onto the window.
+4. Wait. Analysing and translating the game takes roughly 30 to 60 minutes. Your Mac stays awake
+   while it works.
+5. Click **Play**. You'll find the game in `~/Applications/Batman Arkham Origins` (you can change
+   this folder in the installer before you start).
+
+If you drop an installed game folder, the game uses it where it is. Don't move or delete that
+folder afterwards.
+
+## Playing
+
+- **Options window**: it appears when the game starts. You can set the window mode, game resolution,
+  upscaling, anti-aliasing, frame limit and VSync. Choose "Don't show this window again" to skip it;
+  hold ⌥ Option while opening the game to bring it back.
+- **Controllers**: DualSense, DualShock 4, Xbox and other Made-for-iPhone/Mac controllers work.
+  On a DualSense, clicking the touchpad opens the map. On-screen prompts show Xbox buttons, because
+  the PC game only has those.
+- **First play session**: shaders are compiled the first time each effect appears, so you may notice
+  brief pop-in. They're cached afterwards (in `~/Library/Caches/ArkhamOrigins`).
+- **Saves and settings**: stored in `~/Library/Application Support/ArkhamOrigins`.
+- **Logs**: in `~/Library/Logs/ArkhamOrigins`.
+
+Online features and the multiplayer mode aren't supported.
+
+## Troubleshooting
+
+- **"not the GOG version this port supports"**: only the GOG release (build 37592) is supported.
+  Steam copies differ.
+- **The build failed**: click **Show Details** in the installer. The full logs are in
+  `~/Library/Caches/ArkhamOriginsInstaller`.
+- **Building again**: drop the same files again; finished parts are reused where possible.
+
+## Building from source
+
+The installer is a small window around `engine/tools/install_game.py`, which you can also run
+yourself:
+
+```sh
+python3 engine/tools/install_game.py "/path/to/setup_batman_arkham_origins_1.0_(37592).exe"
+```
+
+To rebuild the installer app: `installer/build_installer.sh <output folder>`.
+
+How it works:
+
+1. **Extract**: innoextract unpacks the GOG installer.
+2. **Prepare**: the game's DLLs are placed at fixed addresses.
+3. **Analyse**: Ghidra analyses the game and the DLLs and exports their P-code.
+4. **Translate**: the P-code is turned into C (`engine/tools/translate`).
+5. **Compile**: the C is compiled with clang, together with the runtime (`engine/recomp`: Windows API,
+   Direct3D 9 → Metal, audio, input) and the macOS app (`engine/macos`).
+
+## License
+
+GPL-3.0. See `LICENSE` and `NOTICE.md` for credits and third-party licenses.

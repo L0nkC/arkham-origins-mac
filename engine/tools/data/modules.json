@@ -1,0 +1,165 @@
+{
+ "game": "origins-gog",
+ "modules": [
+  {
+   "name": "msvcr100.dll",
+   "source": "Microsoft.VC100.CRT/msvcr100.dll",
+   "sha256": "1221a09484964a6f38af5e34ee292b9afefccb3dc6e55435fd3aaf7c235d9067",
+   "rebased_sha256": "6f16d124626109113e722418bef06baa7326c0e8239589b3332b9f4703b42520",
+   "preferred_base": "0x78aa0000",
+   "base": "0x10000000",
+   "size": "0xbe000",
+   "relocs_applied": 9025
+  },
+  {
+   "name": "PhysXLoader.dll",
+   "source": "PhysXLoader.dll",
+   "sha256": "705b9cee09e61f4feb3102e624ff97033f30ad8111f1d056ed739080ad79c746",
+   "rebased_sha256": "9ddce825c1e16422a33e5aff69ce0201f6bab6aff33ce5a827fb048bc926566a",
+   "preferred_base": "0x10000000",
+   "base": "0x100c0000",
+   "size": "0x11000",
+   "relocs_applied": 970
+  },
+  {
+   "name": "PhysXCore.dll",
+   "source": "PhysXCore.dll",
+   "sha256": "299a0acf87668db699c59b1cf4afa70ae8a62db98883c0c7ce23b8769002ea8a",
+   "rebased_sha256": "295eb37a43ece29e6767885a942f95c67423744c4ebd8ec43e1d4cc7099b6da6",
+   "preferred_base": "0x10000000",
+   "base": "0x100e0000",
+   "size": "0x42b000",
+   "relocs_applied": 43220
+  },
+  {
+   "name": "PhysXCooking.dll",
+   "source": "PhysXCooking.dll",
+   "sha256": "8287c34babf222bd4b94a133d3ed3495bdad5c6a662228c30fa7799ac02b4157",
+   "rebased_sha256": "7b56b419d391620d63080c981d74c535b28439db7c500e84966141ca2a3c6b6f",
+   "preferred_base": "0x10000000",
+   "base": "0x10510000",
+   "size": "0x64000",
+   "relocs_applied": 5045
+  },
+  {
+   "name": "PhysXDevice.dll",
+   "source": "PhysXDevice.dll",
+   "sha256": "756e45b7f5d34094fb33240bd26461d227f165b9710d0e5360f88e151aba4260",
+   "rebased_sha256": "389294748f2ffaa3fe132a80c17b8360cecdc93b0e2849deedd0a7e2c403b281",
+   "preferred_base": "0x10000000",
+   "base": "0x10580000",
+   "size": "0x10000",
+   "relocs_applied": 1656
+  },
+  {
+   "name": "NxCharacter.dll",
+   "source": "NxCharacter.dll",
+   "sha256": "b2b9a1f771f0362555eb5503f035aed488b2b30cc826bd853bb428e9c58ad1f9",
+   "rebased_sha256": "8a145efc5d579c212c6ef5141ddc7daf6e7b89d2f28364f997820f00ac5b2e7c",
+   "preferred_base": "0x10000000",
+   "base": "0x10590000",
+   "size": "0x1d000",
+   "relocs_applied": 1469
+  },
+  {
+   "name": "PhysXExtensions.dll",
+   "source": "PhysXExtensions.dll",
+   "sha256": "c31c2446e893c6c640cac84ea8a7d663af566f74eeb50ebf7e489907b3277037",
+   "rebased_sha256": "ab85d48a07486014ed904f0d362571e3f940c13792bddd17363e6ce10be36fdf",
+   "preferred_base": "0x10000000",
+   "base": "0x105b0000",
+   "size": "0x29000",
+   "relocs_applied": 2288
+  },
+  {
+   "name": "ApexFrameworkCHECKED_x86.dll",
+   "source": "ApexFrameworkCHECKED_x86.dll",
+   "sha256": "071ba7e13b5b812f9f91c304956b01658634d1be79232a1dcab290c9ce886acd",
+   "rebased_sha256": "44bb0b1908fa12ca81cf1404cc5f63c68868962c21ecf4009ae1f88ca5b6bfaf",
+   "preferred_base": "0x10000000",
+   "base": "0x105e0000",
+   "size": "0x158000",
+   "relocs_applied": 25202
+  },
+  {
+   "name": "APEX_Framework_Legacy_x86.dll",
+   "source": "APEX_Framework_Legacy_x86.dll",
+   "sha256": "4bbdf89c101bbbc1c0bcda5370860121bd0ee3866e828530aa2931e7943e28a6",
+   "rebased_sha256": "2f2561075b9a08342882145d875356a2dfb266f838a72500a17dc3362b2cd18d",
+   "preferred_base": "0x10000000",
+   "base": "0x10740000",
+   "size": "0x4c000",
+   "relocs_applied": 4988
+  },
+  {
+   "name": "APEX_LegacyCHECKED_x86.dll",
+   "source": "APEX_LegacyCHECKED_x86.dll",
+   "sha256": "bce9a7a9743e1e42481d53587b79503673154676c0e6e878c80e7f2bce990e3b",
+   "rebased_sha256": "73af85bee1236c0aaee9fa45133f456d4270cf49a7eb32363c207d249d24f345",
+   "preferred_base": "0x10000000",
+   "base": "0x10790000",
+   "size": "0x299000",
+   "relocs_applied": 127676
+  },
+  {
+   "name": "APEX_ClothingCHECKED_x86.dll",
+   "source": "APEX_ClothingCHECKED_x86.dll",
+   "sha256": "65d129ecc005cfe312b8f6b6e07a1b56a86e526f1252d9a3514077acbdeb0829",
+   "rebased_sha256": "ca18a46884db4071eec584a6bd09b4e697b546d75f26bb80b13fb28cf7c2ca4b",
+   "preferred_base": "0x10000000",
+   "base": "0x10a30000",
+   "size": "0x195000",
+   "relocs_applied": 29835
+  },
+  {
+   "name": "APEX_DestructibleCHECKED_x86.dll",
+   "source": "APEX_DestructibleCHECKED_x86.dll",
+   "sha256": "1baa53bda981f977cb25fde78cf812f750fa01e58d08573c0a281635df873820",
+   "rebased_sha256": "b4f5de798ca05f57c600aa9b620cf41de346d41d5658277733baed402e010ff6",
+   "preferred_base": "0x10000000",
+   "base": "0x10bd0000",
+   "size": "0x18b000",
+   "relocs_applied": 29094
+  },
+  {
+   "name": "APEX_ParticlesCHECKED_x86.dll",
+   "source": "APEX_ParticlesCHECKED_x86.dll",
+   "sha256": "6d56e547fe851981af47453672534909a477427b6ee2bfd22dd718fc0caa0a0f",
+   "rebased_sha256": "1ba7528943ff4b97bff9b9a34f25ca0200a1ad2ada0c70ab2bec39b318d9d615",
+   "preferred_base": "0x10000000",
+   "base": "0x10d60000",
+   "size": "0x502000",
+   "relocs_applied": 78698
+  },
+  {
+   "name": "APEX_TurbulenceFSCHECKED_x86.dll",
+   "source": "APEX_TurbulenceFSCHECKED_x86.dll",
+   "sha256": "67ddb173b4d8d5207c7e9bb51c06c9df0d70f8590ba9d1dab8e6e8e1f2c7a4bf",
+   "rebased_sha256": "7ac4a1fa84e444394414258855aeb0c44bd51d6e362e5d06d230447de5bc6e6e",
+   "preferred_base": "0x10000000",
+   "base": "0x11270000",
+   "size": "0x262000",
+   "relocs_applied": 16886
+  },
+  {
+   "name": "common.dll",
+   "source": "common.dll",
+   "sha256": "d411cd9884c477cd991f7a02463ffd7ea0670b79acb33913f696601b3bd4d9db",
+   "rebased_sha256": "c22ad5a69c06c37dbe627f1570465e132f7e3f87313f68dbff9422db8cf0a707",
+   "preferred_base": "0x10000000",
+   "base": "0x114e0000",
+   "size": "0x69000",
+   "relocs_applied": 9184
+  },
+  {
+   "name": "BatmanOrigins.exe",
+   "source": "BatmanOrigins.exe",
+   "sha256": "ccf09da52f91bb4a308377de036676288f177c499035f4771f5c315b57049703",
+   "rebased_sha256": "ccf09da52f91bb4a308377de036676288f177c499035f4771f5c315b57049703",
+   "preferred_base": "0x00400000",
+   "base": "0x00400000",
+   "size": "0x2eeb000",
+   "relocs_applied": 0
+  }
+ ]
+}
