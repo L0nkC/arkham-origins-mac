@@ -38,8 +38,11 @@ folder afterwards.
 ## Playing
 
 - **Options window**: it appears when the game starts. You can set the window mode, game resolution,
-  upscaling, anti-aliasing, frame limit and VSync. Choose "Don't show this window again" to skip it;
-  hold ⌥ Option while opening the game to bring it back.
+  graphics quality, upscaling, anti-aliasing, frame limit, VSync and the Metal performance overlay.
+  Choose "Don't show this window again" to skip it; hold ⌥ Option while opening the game to bring it back.
+- **Graphics quality**: the game's own menu stops at Medium on this renderer. Pick Low to Very High in
+  the options window to go beyond it, or "Use in-game settings" to keep what you set in the game's
+  menu. The "DX11 Enhanced" choices (tessellation, HBAO+, PCSS) need DirectX 11 and stay unavailable.
 - **Controllers**: DualSense, DualShock 4, Xbox and other Made-for-iPhone/Mac controllers work.
   On a DualSense, clicking the touchpad opens the map. On-screen prompts show Xbox buttons, because
   the PC game only has those.

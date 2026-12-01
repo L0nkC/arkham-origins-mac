@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 #include "host.h"
 
 // one lock for the whole guest heap: the game allocates from many threads
@@ -169,18 +170,28 @@ static uint32_t grealloc_u(uint32_t q, uint32_t size) {
 }
 
 // Page blocks (VirtualAlloc) are 64 KB aligned like Windows allocation granularity. Released blocks
-// (VirtualFree MEM_RELEASE) go on a first-fit free list; the records live in host memory.
+// (VirtualFree MEM_RELEASE) go on a free list kept in address order: neighbours merge, requests take the
+// best fit, and a free block ending at the heap top gives its space back to the bump pointer. (The old
+// unmerged first-fit list fragmented under UE3's texture streaming - every large VirtualAlloc/VirtualFree
+// of a new size took fresh address space - until the 32-bit guest heap ran out after an hour or so.)
+// The records live in host memory.
 typedef struct PageBlk { uint32_t p, size; struct PageBlk *next; } PageBlk;
 static PageBlk *page_free, *page_live[4096];
+static uint64_t st_page_free, st_page_allocs, st_page_releases;
 static uint32_t gpages_u(uint32_t size) {
     uint32_t need = (size + 0xFFFFu) & ~0xFFFFu;
-    PageBlk **pp = &page_free, *b = NULL;
-    for (; *pp; pp = &(*pp)->next) if ((*pp)->size >= need) { b = *pp; break; }
+    if (!need) need = 0x10000u;
+    st_page_allocs++;
+    PageBlk **best = NULL;
+    for (PageBlk **pp = &page_free; *pp; pp = &(*pp)->next)
+        if ((*pp)->size >= need && (!best || (*pp)->size < (*best)->size)) { best = pp; if ((*pp)->size == need) break; }
     uint32_t p;
-    if (b) {
+    if (best) {
+        PageBlk *b = *best;
         p = b->p;
-        if (b->size == need) { *pp = b->next; free(b); }
+        if (b->size == need) { *best = b->next; free(b); }
         else { b->p += need; b->size -= need; }
+        st_page_free -= need;
     } else {
         brk_ = (brk_ + 0xFFFFu) & ~0xFFFFu;
         p = bump(need);
@@ -198,7 +209,18 @@ int gpages_release(uint32_t p) {
     for (; *pp; pp = &(*pp)->next)
         if ((*pp)->p == p) {
             PageBlk *b = *pp; *pp = b->next;
-            b->next = page_free; page_free = b;
+            st_page_free += b->size; st_page_releases++;
+            // insert in address order, merging with the free neighbours on either side
+            PageBlk **q = &page_free, *prev = NULL;
+            while (*q && (*q)->p < b->p) { prev = *q; q = &(*q)->next; }
+            b->next = *q; *q = b;
+            if (b->next && b->p + b->size == b->next->p) { PageBlk *n = b->next; b->size += n->size; b->next = n->next; free(n); }
+            if (prev && prev->p + prev->size == b->p) { prev->size += b->size; prev->next = b->next; free(b); b = prev; }
+            // the topmost block: hand its space back to the bump pointer
+            if (b->p + b->size == brk_ && !b->next) {
+                PageBlk **t = &page_free; while (*t != b) t = &(*t)->next;
+                *t = NULL; brk_ = b->p; st_page_free -= b->size; st_bump_pages -= b->size; free(b);
+            }
             UL; return 1;
         }
     UL; return 0;
@@ -211,9 +233,10 @@ uint32_t gpages(uint32_t size) { L; uint32_t r = gpages_u(size); UL; return r; }
 
 void gheap_report(void) {
     L;
-    fprintf(stderr, "[gheap] used %u MB of %u: class %llu MB, huge %llu MB (freed-not-reused %llu MB), pages %llu MB, live %llu MB\n",
+    fprintf(stderr, "[gheap] used %u MB of %u: class %llu MB, huge %llu MB (freed-not-reused %llu MB), pages %llu MB (free %llu MB, %llu allocs %llu releases), live %llu MB\n",
             (brk_ - HEAP_LO) >> 20, (HEAP_HI - HEAP_LO) >> 20, (unsigned long long)(st_bump_class >> 20),
             (unsigned long long)(st_bump_huge >> 20), (unsigned long long)(st_huge_freed >> 20),
-            (unsigned long long)(st_bump_pages >> 20), (unsigned long long)(st_live >> 20));
+            (unsigned long long)(st_bump_pages >> 20), (unsigned long long)(st_page_free >> 20),
+            (unsigned long long)st_page_allocs, (unsigned long long)st_page_releases, (unsigned long long)(st_live >> 20));
     UL;
 }

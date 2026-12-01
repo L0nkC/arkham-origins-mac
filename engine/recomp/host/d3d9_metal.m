@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <os/lock.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <math.h>
 #include <mach/mach.h>
@@ -476,7 +477,7 @@ static id<MTLBinaryArchive> pso_archive;       // this session's archive (fresh:
 static id<MTLBinaryArchive> pso_archive_old;   // last session's archive, read-only lookups
 static NSURL *pso_archive_url;
 static os_unfair_lock pso_archive_lock = OS_UNFAIR_LOCK_INIT;
-static volatile int pso_archive_dirty;
+static volatile int pso_archive_dirty, pso_archive_broken;
 static NSMutableDictionary<NSString *, id<MTLFunction>> *fn_cache;   // MSL source -> compiled entry function
 static os_unfair_lock fn_lock = OS_UNFAIR_LOCK_INIT;
 static int async_psos(void) { static int on = -1; if (on < 0) on = getenv("AO_SYNC_SHADERS") == NULL; return on; }
@@ -485,9 +486,11 @@ static void pso_archive_save_at_exit(void);
 
 // Build a pipeline, using the archives and recording it in this session's one. Safe on any thread.
 static id<MTLRenderPipelineState> pso_build(MTLRenderPipelineDescriptor *pd, NSError **e) {
-    if (pso_archive) pd.binaryArchives = pso_archive_old ? @[pso_archive, pso_archive_old] : @[pso_archive];
+    // look up only in last session's archive: this session's one is being written by other threads, and
+    // reading it while it grows left it unserializable ("expecting 'fragment' stage in pipeline no. N")
+    if (pso_archive_old) pd.binaryArchives = @[pso_archive_old];
     id<MTLRenderPipelineState> pso = [dev newRenderPipelineStateWithDescriptor:pd error:e];
-    if (pso && pso_archive) {
+    if (pso && pso_archive && pd.fragmentFunction) {
         os_unfair_lock_lock(&pso_archive_lock);
         NSError *ae = nil;
         if ([pso_archive addRenderPipelineFunctionsWithDescriptor:pd error:&ae]) pso_archive_dirty = 1;
@@ -654,17 +657,21 @@ static void pso_archive_write(void) {
     BOOL ok = [pso_archive serializeToURL:tmp error:&e];
     os_unfair_lock_unlock(&pso_archive_lock);
     if (ok) rename(tmp.fileSystemRepresentation, pso_archive_url.fileSystemRepresentation);
-    else fprintf(stderr, "[metal] pipeline cache save failed: %s\n", e.localizedDescription.UTF8String);
+    else {       // a failed archive stays failed: stop trying this session (the recipes still pre-build next time)
+        fprintf(stderr, "[metal] pipeline cache save failed, not retrying: %s\n", e.localizedDescription.UTF8String);
+        unlink(tmp.fileSystemRepresentation);
+        pso_archive_broken = 1;
+    }
     os_unfair_lock_unlock(&write_lock);
 }
 static void pso_archive_save(void) {
-    if (!pso_archive || !pso_archive_dirty) return;
+    if (!pso_archive || !pso_archive_dirty || pso_archive_broken) return;
     pso_archive_dirty = 0;
     dispatch_async(pso_queue, ^{ @autoreleasepool { pso_archive_write(); } });
 }
 // On quit (Quit menu or the game's own exit): keep the pipelines added since the last periodic save.
 static void pso_archive_save_at_exit(void) {
-    if (pso_archive && pso_archive_dirty) { pso_archive_dirty = 0; @autoreleasepool { pso_archive_write(); } }
+    if (pso_archive && pso_archive_dirty && !pso_archive_broken) { pso_archive_dirty = 0; @autoreleasepool { pso_archive_write(); } }
     if (recipe_fp) fflush(recipe_fp);
 }
 // Compile (or reuse) the entry function of a translated shader. Safe on any thread.
@@ -747,6 +754,15 @@ static MTLVertexDescriptor *vertex_desc(D3DState *s, const SMInfo *vi, uint32_t 
     }
     for (int st = 0; st < 16; st++) if (*streams_used & (1u << st)) {
         vd.layouts[st].stride = s->stream_stride[st] ? s->stream_stride[st] : 4;
+        if (!s->stream_stride[st]) {
+            // D3D9 stride 0: every vertex reads the same element (APEX destructible debris binds its constant
+            // bone weights this way). Per-vertex stepping with a made-up stride read garbage weights past the
+            // data and pulled the chunks toward one point.
+            vd.layouts[st].stepFunction = MTLVertexStepFunctionConstant;
+            vd.layouts[st].stepRate = 0;
+            [key appendFormat:@"s%d:0:%u:c;", st, s->stream_freq[st]];
+            continue;
+        }
         if (s->stream_freq[st] & 0x80000000u) {
             uint32_t div = s->stream_freq[st] & 0x3FFFFFFFu;
             vd.layouts[st].stepFunction = MTLVertexStepFunctionPerInstance;
@@ -1122,6 +1138,23 @@ static id<MTLTexture> get_hazard_snapshot(int slot, HTex *src, int use_srgb) {
     return dst;
 }
 
+// A pipeline still building in the background: wait for it a little (up to 8 ms of each frame) rather than
+// drop the draw. Pipelines whose shaders the system cache already holds finish in a millisecond or two, so
+// new objects (debris breaking off, effects) show up at once instead of flickering for their first frames.
+static int pso_wait(PipeEnt *pe, D3DState *s) {
+    static uint64_t frame = ~0ull, spent;
+    if (frame != s->frames) { frame = s->frames; spent = 0; }
+    const uint64_t budget = 8000000;
+    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), t = t0;
+    int st;
+    while ((st = __atomic_load_n(&pe->state, __ATOMIC_ACQUIRE)) == 1 && spent + (t - t0) < budget) {
+        usleep(100);
+        t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    }
+    spent += t - t0;
+    return st;
+}
+
 static int setup_draw(D3DState *s) {
     int screen=screen_fvf_mode(s);
     if (!s->vs && !screen) {
@@ -1199,6 +1232,7 @@ static int setup_draw(D3DState *s) {
     }
     if (!pe) return 0;
     int pstate = __atomic_load_n(&pe->state, __ATOMIC_ACQUIRE);
+    if (pstate == 1) pstate = pso_wait(pe, s);
     if (pstate == 1 || pstate == 3) { pso_skipped++; return 0; }       // still compiling in the background / failed
     if (pstate == 0) {
         const int async = async_psos() && !screen;
@@ -1284,8 +1318,8 @@ static int setup_draw(D3DState *s) {
                 __atomic_store_n(&slot->state, bpso ? 2 : 3, __ATOMIC_RELEASE);
             });
             pipe_count++;
-            pso_skipped++;
-            return 0;
+            if (pso_wait(pe, s) != 2) { pso_skipped++; return 0; }
+            goto pso_ready;
         }
         NSError *e = nil;
         uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -1299,6 +1333,7 @@ static int setup_draw(D3DState *s) {
         __atomic_store_n(&pe->state, 2, __ATOMIC_RELEASE);
         if(screen)fprintf(stderr,"[metal] screen FVF pipeline ready mode=%d fvf=%#x stride=%u\n",screen,s->fvf,s->stream_stride[0]);
     }
+pso_ready:
     if (ec.pso != pe->pso) { [enc setRenderPipelineState:pe->pso]; ec.pso = pe->pso; }
 
     // depth / stencil
@@ -1529,6 +1564,93 @@ static void bind_streams(D3DState *s, uint32_t streams, uint32_t first_vertex, u
     }
 }
 
+// The vertex range an indexed draw really touches. D3D9's MinIndex/NumVertices are hints that Windows drivers
+// don't enforce, and some callers (APEX destructible debris) understate them; copying only the hinted range of
+// a streamed buffer left the other vertices reading stale ring memory, stretching debris toward one far point.
+static void index_range(const uint8_t *ip, uint32_t n, int i32, uint32_t *lo, uint32_t *hi) {
+    uint32_t mn = UINT32_MAX, mx = 0;
+    if (i32) { const uint32_t *x = (const uint32_t *)ip; for (uint32_t i = 0; i < n; i++) { uint32_t v = x[i]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; } }
+    else { const uint16_t *x = (const uint16_t *)ip; uint16_t a = UINT16_MAX, b = 0; for (uint32_t i = 0; i < n; i++) { uint16_t v = x[i]; a = v < a ? v : a; b = v > b ? v : b; } mn = a; mx = b; }
+    if (mn > mx) mn = mx = 0;
+    *lo = mn; *hi = mx;
+}
+
+// Diagnostic (ORIGINS_DRAW_SNAPSHOT=1), found the debris stride-0 bug: the first draw of every (vertex shader, declaration, stride/instancing) combo
+// gets one log line, and from frame 1500 on a snapshot in ~/Library/Logs/ArkhamOrigins/drawdump/ (shader
+// bytecode, vertex constants, declaration, the vertex range and indices it uses) that can be replayed offline.
+static void draw_snapshot(D3DState *s, int up, uint32_t prim, uint32_t count, int32_t base_vertex, uint32_t lo, uint32_t hi,
+                          uint32_t vdata, uint32_t vstride, uint32_t iaddr, int i32) {
+    static uint64_t seen[16384]; static int nseen, nlog, nsnap;   // open-addressing set of combos already seen
+    static int on = -1; if (on < 0) on = getenv("ORIGINS_DRAW_SNAPSHOT") != NULL;
+    if (!on) return;
+    if (nseen >= 12000) return;
+    uint64_t key = ((uint64_t)s->vs * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)s->decl << 1) ^ (uint64_t)up;
+    for (int st = 0; st < 4; st++) key = (key ^ ((uint64_t)(up && !st ? vstride : s->stream_stride[st]) << (8 * st)) ^ s->stream_freq[st]) * 1099511628211ull;
+    key |= 1;
+    uint32_t h = (uint32_t)(key >> 40) & 16383;
+    while (seen[h]) { if (seen[h] == key) return; h = (h + 1) & 16383; }
+    seen[h] = key; nseen++;
+    if (!s->vs || !s->decl) return;
+    uint32_t e = G32(OBJ_F(s->decl, 0)), n = G32(OBJ_F(s->decl, 1));
+    char el[512]; int k = 0; el[0] = 0;
+    for (uint32_t i = 0; i < n && k < 480; i++) {
+        const uint8_t *d = MEM + e + 8 * i; uint16_t st, off; memcpy(&st, d, 2); memcpy(&off, d + 2, 2);
+        if (st == 0xFF) break;
+        k += snprintf(el + k, sizeof el - k, " %u:%u:t%u:u%u.%u", st, off, d[4], d[6], d[7]);
+    }
+    time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
+    if (nlog++ < 3000)
+        fprintf(stderr, "[draw-new] %02d:%02d:%02d frame=%llu %s vs=%#x prim=%u count=%u base=%d range=%u..%u str=%u/%u/%u/%u freq=%#x/%#x usage=%#x/%#x ups=%u/%u decl:%s\n",
+                tm.tm_hour, tm.tm_min, tm.tm_sec, (unsigned long long)s->frames, up ? "UP" : "IDX", s->vs, prim, count, base_vertex, lo, hi,
+                up ? vstride : s->stream_stride[0], s->stream_stride[1], s->stream_stride[2], s->stream_stride[3], s->stream_freq[0], s->stream_freq[1],
+                s->stream[0] ? G32(OBJ_F(s->stream[0], B_USAGE)) : 0, s->stream[1] ? G32(OBJ_F(s->stream[1], B_USAGE)) : 0,
+                s->stream[0] ? G32(OBJ_F(s->stream[0], B_UPS)) : 0, s->indices ? G32(OBJ_F(s->indices, B_UPS)) : 0, el);
+    if (s->frames < 1500 || nsnap >= 600) return;
+    const char *home = getenv("HOME"); if (!home) return;
+    char dir[600], path[700];
+    snprintf(dir, sizeof dir, "%s/Library/Logs/ArkhamOrigins/drawdump", home); mkdir(dir, 0755);
+    snprintf(dir + strlen(dir), sizeof dir - strlen(dir), "/%04d_f%llu", nsnap++, (unsigned long long)s->frames); mkdir(dir, 0755);
+    FILE *f;
+#define DUMP(name, ptr, len) do { snprintf(path, sizeof path, "%s/%s", dir, name); if ((f = fopen(path, "wb"))) { fwrite(ptr, 1, len, f); fclose(f); } } while (0)
+    DUMP("vs.bin", MEM + G32(OBJ_F(s->vs, 0)), 4 * G32(OBJ_F(s->vs, 1)));
+    DUMP("vsc.bin", s->vsc, sizeof s->vsc);
+    DUMP("vsi.bin", s->vsi, sizeof s->vsi);
+    DUMP("vsb.bin", s->vsb, sizeof s->vsb);
+    DUMP("decl.bin", MEM + e, 8 * n);
+    uint32_t nidx = up ? (iaddr ? 3 * count : 0) : 3 * count;    // lists; strips are rare here
+    if (prim == 5) nidx = count + 2;
+    if (iaddr) DUMP("idx.bin", MEM + iaddr, nidx * (i32 ? 4 : 2));
+    for (int st = 0; st < 16; st++) {
+        uint32_t stride = up && !st ? vstride : s->stream_stride[st];
+        uint32_t src, avail;
+        if (up) { if (st) break; src = vdata; avail = (hi + 1) * stride; }
+        else {
+            uint32_t b = s->stream[st]; if (!b) continue;
+            uint32_t len = G32(OBJ_F(b, B_LEN));
+            uint64_t at = (uint64_t)s->stream_off[st] + (uint64_t)((int64_t)base_vertex + lo) * stride;
+            if (s->stream_freq[st] & 0x80000000u) at = s->stream_off[st];
+            if (at >= len) continue;
+            src = G32(OBJ_F(b, B_DATA)) + (uint32_t)at; avail = len - (uint32_t)at;
+            uint32_t want = (s->stream_freq[st] & 0x80000000u) ? avail : (hi - lo + 1) * stride;
+            if (want < avail) avail = want;
+        }
+        if (avail > (8u << 20)) avail = 8u << 20;
+        char nm[32]; snprintf(nm, sizeof nm, "stream%d.bin", st);
+        DUMP(nm, MEM + src, avail);
+    }
+    snprintf(path, sizeof path, "%s/info.txt", dir);
+    if ((f = fopen(path, "w"))) {
+        fprintf(f, "time %02d:%02d:%02d\nframe %llu\nup %d\nvs %#x\nprim %u\ncount %u\nbase %d\nlo %u\nhi %u\ni32 %d\n", tm.tm_hour, tm.tm_min, tm.tm_sec,
+                (unsigned long long)s->frames, up, s->vs, prim, count, base_vertex, lo, hi, i32);
+        for (int st = 0; st < 16; st++) if (s->stream[st] || (up && !st))
+            fprintf(f, "stream %d stride %u off %u freq %#x usage %#x ups %u\n", st, up && !st ? vstride : s->stream_stride[st], s->stream_off[st],
+                    s->stream_freq[st], s->stream[st] ? G32(OBJ_F(s->stream[st], B_USAGE)) : 0, s->stream[st] ? G32(OBJ_F(s->stream[st], B_UPS)) : 0);
+        fprintf(f, "viewport %u %u %u %u\n", s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
+        fclose(f);
+    }
+#undef DUMP
+}
+
 static void d3d_backend_draw_impl(D3DState *s, uint32_t prim, uint32_t start, uint32_t count, int indexed, int32_t base_vertex, uint32_t min_index, uint32_t num_vertices) {
     s->draws++;
     if (!count) return;
@@ -1552,9 +1674,14 @@ static void d3d_backend_draw_impl(D3DState *s, uint32_t prim, uint32_t start, ui
         if (!inst_count) return;
         int i32 = G32(OBJ_F(ib, B_FMT)) == 102;
         uint32_t isz = i32 ? 4 : 2, idata = G32(OBJ_F(ib, B_DATA));
-        // vertices the indices can touch: [base+min, base+min+num_vertices)
-        bind_streams(s, (uint32_t)r & 0xFFFF, (uint32_t)(base_vertex + (int32_t)min_index), num_vertices, inst_count);
         if (kind == 2) return;   // indexed fans: not used by AO
+        // vertices the indices really touch: [base+lo, base+hi] (the D3D hints can be too small)
+        uint32_t lo, hi;
+        index_range(MEM + idata + start * isz, n, i32, &lo, &hi);
+        (void)num_vertices;
+        min_index = lo;
+        draw_snapshot(s, 0, prim, count, base_vertex, lo, hi, 0, 0, idata + start * isz, i32);
+        bind_streams(s, (uint32_t)r & 0xFFFF, (uint32_t)(base_vertex + (int32_t)lo), hi - lo + 1, inst_count);
         __unsafe_unretained id<MTLBuffer> ibuf = ((start * isz) & 3) ? nil : static_buf(ib);
         uint32_t ioff = ibuf ? start * isz : ring_put(MEM + idata + start * isz, n * isz);
         [enc drawIndexedPrimitives:pt indexCount:n indexType:i32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16 indexBuffer:ibuf ? ibuf : ring[ring_idx]
@@ -1574,7 +1701,9 @@ static void d3d_backend_draw_up_impl(D3DState *s, uint32_t prim, uint32_t count,
     MTLPrimitiveType pt; uint32_t n;
     int kind = prim_info(prim, count, &pt, &n);
     if (!kind) return;
-    uint32_t nv = idata ? min_index + num_vertices : n;
+    uint32_t nv = n;
+    if (idata) { uint32_t lo, hi; index_range(MEM + idata, n, ifmt == 102, &lo, &hi); nv = hi + 1; (void)min_index; (void)num_vertices; }
+    draw_snapshot(s, 1, prim, count, 0, 0, nv - 1, vdata, vstride, idata, ifmt == 102);
     uint32_t off = ring_put(MEM + vdata, nv * vstride);
     ec_vbuf(ring[ring_idx], off, 0);
     if (idata) {

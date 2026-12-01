@@ -14,6 +14,7 @@ static NSString *prefKey(NSString *suffix) { return [GAME_PREF_PREFIX stringByAp
 
 typedef struct {
     unsigned resW, resH;         // game render resolution
+    int quality;                 // 0 = keep the in-game settings, 1..4 = low/medium/high/ultra (ORIGINS_QUALITY)
     int upscaler;                // 0 = bilinear, 1 = MetalFX spatial
     int antiAliasing;            // 0 = off, 1 = SMAA, 2 = FXAA
     AODisplayMode displayMode;
@@ -29,6 +30,8 @@ static OriginsOptions loadOptions(void) {
     OriginsOptions o;
     o.resW = (unsigned)intPref(@"GameResW", 1920); o.resH = (unsigned)intPref(@"GameResH", 1080);
     if (o.resW < 640 || o.resH < 480 || o.resW > 7680 || o.resH > 4320) { o.resW = 1920; o.resH = 1080; }
+    o.quality = intPref(@"Quality", 0);
+    if (o.quality < 0 || o.quality > 4) o.quality = 0;
     o.upscaler = intPref(@"Upscaler", 1) ? 1 : 0;
     o.antiAliasing = intPref(@"AntiAliasing", 0);
     if (o.antiAliasing < 0 || o.antiAliasing > 2) o.antiAliasing = 0;
@@ -46,6 +49,7 @@ static void saveOptions(OriginsOptions o) {
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
     [ud setInteger:o.resW forKey:prefKey(@"GameResW")];
     [ud setInteger:o.resH forKey:prefKey(@"GameResH")];
+    [ud setInteger:o.quality forKey:prefKey(@"Quality")];
     [ud setInteger:o.upscaler forKey:prefKey(@"Upscaler")];
     [ud setInteger:o.antiAliasing forKey:prefKey(@"AntiAliasing")];
     [ud setInteger:o.displayMode forKey:prefKey(@"DisplayMode")];
@@ -65,7 +69,7 @@ static AOLaunchSettings launchSettings(OriginsOptions o) {
 @property (nonatomic) unsigned nativeW, nativeH, fullPanelH;
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, copy) void (^onPlay)(AOLaunchSettings);
-@property (nonatomic, strong) NSPopUpButton *displayPopup, *resPopup, *upscalerPopup, *aaPopup, *fpsPopup;
+@property (nonatomic, strong) NSPopUpButton *displayPopup, *resPopup, *qualityPopup, *upscalerPopup, *aaPopup, *fpsPopup;
 @property (nonatomic) OriginsOptions chosen;
 @property (nonatomic) BOOL hasChosen;
 @property (nonatomic, strong) NSButton *vsyncCheck, *hudCheck, *skipCheck;
@@ -148,15 +152,20 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     NSTextField *resHint = [NSTextField labelWithString:@"Higher looks sharper but costs frame rate."];
     resHint.textColor = NSColor.secondaryLabelColor;
     resHint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    self.qualityPopup = popup(@[@"Use in-game settings", @"Low", @"Medium", @"High", @"Very High"], @[@0, @1, @2, @3, @4],
+                              o.quality, nil, NULL);
+    NSTextField *qualityHint = [NSTextField labelWithString:@"Overrides the game's menu, which stops at Medium."];
+    qualityHint.textColor = NSColor.secondaryLabelColor;
+    qualityHint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     self.upscalerPopup = popup(@[@"MetalFX (sharper)", @"Bilinear"], @[@1, @0], o.upscaler, nil, NULL);
     self.aaPopup = popup(@[@"Off (use the game's own)", @"SMAA", @"FXAA"], @[@0, @1, @2], o.antiAliasing, nil, NULL);
     self.fpsPopup = popup(@[@"60 FPS (recommended)", @"30 FPS", @"90 FPS", @"120 FPS", @"Unlocked (no VSync)"], @[@60, @30, @90, @120, @0],
                           o.maxFps, self, @selector(fpsChanged:));
     self.vsyncCheck = [NSButton checkboxWithTitle:@"VSync" target:nil action:NULL];
     self.vsyncCheck.state = o.vsync ? NSControlStateValueOn : NSControlStateValueOff;
+    [self fpsChanged:nil];
     self.hudCheck = [NSButton checkboxWithTitle:@"Show performance overlay (Metal HUD)" target:nil action:NULL];
     self.hudCheck.state = o.metalHUD ? NSControlStateValueOn : NSControlStateValueOff;
-    [self fpsChanged:nil];
     self.skipCheck = [NSButton checkboxWithTitle:@"Don't show this window again (hold ⌥ Option while opening to bring it back)" target:nil action:NULL];
     self.skipCheck.state = o.skipLauncher ? NSControlStateValueOn : NSControlStateValueOff;
 
@@ -164,6 +173,8 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
         @[label(@"Display:"), self.displayPopup],
         @[label(@"Game resolution:"), self.resPopup],
         @[[NSGridCell emptyContentView], resHint],
+        @[label(@"Graphics quality:"), self.qualityPopup],
+        @[[NSGridCell emptyContentView], qualityHint],
         @[label(@"Upscaling:"), self.upscalerPopup],
         @[label(@"Extra anti-aliasing:"), self.aaPopup],
         @[label(@"Frame limit:"), self.fpsPopup],
@@ -173,6 +184,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     grid.rowSpacing = 10; grid.columnSpacing = 10;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
     [grid rowAtIndex:2].topPadding = -6;
+    [grid rowAtIndex:4].topPadding = -6;
 
     NSButton *quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitClicked:)];
     quit.keyEquivalent = @"\033";
@@ -209,6 +221,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     OriginsOptions o;
     o.displayMode = (AODisplayMode)self.displayPopup.selectedItem.tag;
     o.resW = (unsigned)(self.resPopup.selectedItem.tag >> 16); o.resH = (unsigned)(self.resPopup.selectedItem.tag & 0xffff);
+    o.quality = (int)self.qualityPopup.selectedItem.tag;
     o.upscaler = (int)self.upscalerPopup.selectedItem.tag;
     o.antiAliasing = (int)self.aaPopup.selectedItem.tag;
     o.maxFps = (int)self.fpsPopup.selectedItem.tag;
@@ -230,7 +243,13 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
         char res[32]; snprintf(res, sizeof res, "%ux%u", o.resW, o.resH);
         setenv("ORIGINS_RES", res, 1);
     }
-    fprintf(stderr, "[launcher] game resolution %s\n", getenv("ORIGINS_RES"));
+    if (!getenv("ORIGINS_QUALITY")) {      // likewise for the graphics preset (unset = the game's own settings)
+        static const char *names[] = {NULL, "low", "medium", "high", "ultra"};
+        OriginsOptions o = self.hasChosen ? self.chosen : loadOptions();
+        if (names[o.quality]) setenv("ORIGINS_QUALITY", names[o.quality], 1);
+    }
+    fprintf(stderr, "[launcher] game resolution %s, quality %s\n", getenv("ORIGINS_RES"),
+            getenv("ORIGINS_QUALITY") ? getenv("ORIGINS_QUALITY") : "in-game");
 }
 
 @end

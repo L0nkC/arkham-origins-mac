@@ -121,13 +121,13 @@ def main():
         def compile_one(item):
             idx, src = item
             content = src.read_bytes()
-            flags = ['-O1', '-I', str(H), '-I', str(R), '-I', str(M), DEFINE]
+            # -O2: same results as -O1 in the differential test (x86 reference vs translated code),
+            # and the game's frame is CPU-bound on this code. No per-call trace ring: it costs every call.
+            flags = ['-O2', '-I', str(H), '-I', str(R), '-I', str(M), DEFINE]
             if src.name == 'fallback.c':
                 flags += ['-I', str(unicorn / 'include')]
             if src.suffix == '.m':
                 flags += ['-fobjc-arc', '-Wno-deprecated-declarations']
-            if not args.host_check:
-                flags.append('-DRT_CALLTRACE')
             key = hashlib.sha256(config + json.dumps(base + flags).encode() + src.name.encode() + content).hexdigest()
             stored = args.cache / (key + '.o') if args.cache else None
             if stored and stored.exists() and old_manifest.get(stored.name) == digest(stored):
@@ -180,11 +180,11 @@ def main():
         info = dict(
             CFBundleDevelopmentRegion='en', CFBundleExecutable=EXE_NAME, CFBundleName=APP_NAME,
             CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID, CFBundlePackageType='APPL',
-            CFBundleVersion='1', CFBundleShortVersionString='1.0', CFBundleInfoDictionaryVersion='6.0',
+            CFBundleVersion='3', CFBundleShortVersionString='1.2', CFBundleInfoDictionaryVersion='6.0',
             LSMinimumSystemVersion=target, LSApplicationCategoryType='public.app-category.games',
             NSHighResolutionCapable=True, NSPrefersDisplaySafeAreaCompatibilityMode=False,
             GCSupportedGameControllers=[{'ProfileName': 'ExtendedGamepad'}],
-            AOExecutableSHA256=digest(args.exe), AOGuestCallTraceEnabled=True,
+            AOExecutableSHA256=digest(args.exe), AOGuestCallTraceEnabled=False,
         )
         info.update(compile_icon(tmp, resources, args.icon))
         (contents / 'Info.plist').write_bytes(plistlib.dumps(info))

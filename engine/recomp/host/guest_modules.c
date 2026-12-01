@@ -43,7 +43,20 @@ static GuestModule mods[] = {
     MOD("common.dll", "", 0x114e0000u, 0x11549000u, common),    // GOG's Steam API on Galaxy (galaxy.c)
 };
 #define NGM ((int)(sizeof mods / sizeof *mods))
+// Diagnostics: ORIGINS_INTERP_MODULES="apex_destructiblechecked_x86,physxcore" (table ids without "gm_", or
+// "all") leaves those modules' translations unregistered, so their code runs in the interpreter (A/B tests).
+static int interp_forced(const char *prefix) {
+    const char *e = getenv("ORIGINS_INTERP_MODULES"), *id = prefix + 3;
+    if (!e || !*e) return 0;
+    if (!strcmp(e, "all")) return 1;
+    size_t n = strlen(id);
+    for (const char *p = e; (p = strstr(p, id)); p += n)
+        if ((p == e || p[-1] == ',') && (p[n] == 0 || p[n] == ',')) return 1;
+    return 0;
+}
+
 void rt_register_module_table(const char *prefix, const uint32_t *addr, const GuestFn *ptr, int count) {
+    if (interp_forced(prefix)) { fprintf(stderr, "[modules] %s: translation disabled, interpreting\n", prefix); return; }
     for (int i = 0; i < NGM; i++)
         if (!strcmp(mods[i].table, prefix)) { mods[i].fn_addr = addr; mods[i].fn_ptr = ptr; mods[i].fn_count = count; return; }
     fprintf(stderr, "[modules] translation table %s matches no guest module\n", prefix);
@@ -223,19 +236,33 @@ int guest_module_text(uint32_t a) {
     return 0;
 }
 // rt_dispatch: translated function at `a` in a guest module, or NULL
+// Indirect (virtual) calls into the DLLs look their target up here on every call. One open-addressing hash
+// over all registered module functions, built on first use (the tables register from constructors, before
+// main), replaces a module scan plus a binary search per call.
+typedef struct { uint32_t addr; GuestFn fn; } ModSlot;
+static ModSlot *mod_hash;
+static uint32_t mod_hash_mask;
+static inline uint32_t mod_hash_of(uint32_t a) { return (a * 0x9E3779B1u) >> 7; }
+static void mod_hash_build(void) {
+    size_t total = 0;
+    for (int i = 0; i < NGM; i++) if (mods[i].fn_addr) total += (size_t)mods[i].fn_count;
+    uint32_t cap = 1024; while (cap < 2 * total) cap <<= 1;
+    ModSlot *t = calloc(cap, sizeof *t);
+    for (int i = 0; i < NGM; i++)
+        for (int k = 0; mods[i].fn_addr && k < mods[i].fn_count; k++) {
+            uint32_t h = mod_hash_of(mods[i].fn_addr[k]) & (cap - 1);
+            while (t[h].fn) h = (h + 1) & (cap - 1);
+            t[h].addr = mods[i].fn_addr[k]; t[h].fn = mods[i].fn_ptr[k];
+        }
+    mod_hash_mask = cap - 1;
+    if (!__sync_bool_compare_and_swap(&mod_hash, NULL, t)) free(t);
+}
 GuestFn rt_module_fn(uint32_t a) {
     if (a < mods[0].lo || a >= mods[NGM - 1].hi) return NULL;        // mods[] is in address order
-    for (int i = 0; i < NGM; i++) {
-        GuestModule *g = &mods[i];
-        if (a < g->lo || a >= g->hi) continue;
-        if (!g->fn_addr) return NULL;
-        int lo = 0, hi = g->fn_count - 1;
-        while (lo <= hi) {
-            int mid = (lo + hi) >> 1; uint32_t v = g->fn_addr[mid];
-            if (v == a) return g->fn_ptr[mid];
-            if (v < a) lo = mid + 1; else hi = mid - 1;
-        }
-        return NULL;
+    ModSlot *t = __atomic_load_n(&mod_hash, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!t, 0)) { mod_hash_build(); t = __atomic_load_n(&mod_hash, __ATOMIC_ACQUIRE); }
+    for (uint32_t h = mod_hash_of(a) & mod_hash_mask;; h = (h + 1) & mod_hash_mask) {
+        if (t[h].addr == a && t[h].fn) return t[h].fn;
+        if (!t[h].fn) return NULL;
     }
-    return NULL;
 }

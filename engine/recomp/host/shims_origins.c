@@ -97,6 +97,30 @@ static int gsa_find(uint32_t wname) {
     for (int i = 0; i < gsa_n; i++) if (!strcmp(gsa_opt[i].name, n)) return i;
     return -1;
 }
+// Persistence, as GeForce Experience does it (LoadConfigFile/SaveConfigFile): the in-game menu's options live
+// in this store, and UE3 overwrites its [SystemSettings] from it at start-up. Without persistence every start
+// fell back to the game's defaults (in-game changes didn't stick, launcher presets were undone).
+// Enum options (type 2) hold a pointer to their label in the EXE's read-only data, which is the same every
+// run, so those persist too as long as the pointer stays inside the EXE image.
+static const char *gsa_preset_value(const char *name, uint32_t type, uint32_t *out);   // launcher preset (below)
+static void gsa_file(char *out, size_t n) { void host_path(const char *, char *, size_t); host_path("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\GSAOptions.ini", out, n); }
+static int gsa_saved(const char *name, uint32_t type, uint32_t *out) {
+    char path[1024]; gsa_file(path, sizeof path);
+    FILE *f = fopen(path, "r"); if (!f) return 0;
+    char line[160]; int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        char n[48]; unsigned t, v;
+        if (sscanf(line, "%47[^=]=%u:%x", n, &t, &v) == 3 && !strcmp(n, name) && t == type) { *out = v; found = 1; }
+    }
+    fclose(f); return found;
+}
+static void gsa_save(void) {
+    char path[1024]; gsa_file(path, sizeof path);
+    FILE *f = fopen(path, "w"); if (!f) return;
+    for (int i = 0; i < gsa_n; i++)
+        if (gsa_opt[i].type != 2 || (gsa_opt[i].value >= 0x400000u && gsa_opt[i].value < 0x2000000u)) fprintf(f, "%s=%u:%x\n", gsa_opt[i].name, gsa_opt[i].type, gsa_opt[i].value);
+    fclose(f);
+}
 SHIM(GSA_Initialize) { RET(c, 0, 0); }
 SHIM(GSA_RegisterOption) {
     uint32_t d = ARG(c, 0); int i = gsa_find(G32(d));
@@ -107,7 +131,12 @@ SHIM(GSA_RegisterOption) {
     if (!strcmp(gsa_opt[i].name, "ResolutionX")) gsa_opt[i].value = origins_w;
     else if (!strcmp(gsa_opt[i].name, "ResolutionY")) gsa_opt[i].value = origins_h;
     else if (!strcmp(gsa_opt[i].name, "Fullscreen")) gsa_opt[i].value = origins_fs;
-    if (getenv("AO_TRACE_GSA")) fprintf(stderr, "[gsa] register %s type=%u value=%#x\n", gsa_opt[i].name, gsa_opt[i].type, gsa_opt[i].value);
+    else {
+        uint32_t v; const char *from = "game";
+        if (gsa_preset_value(gsa_opt[i].name, gsa_opt[i].type, &v)) { gsa_opt[i].value = v; from = "launcher preset"; }
+        else if (gsa_saved(gsa_opt[i].name, gsa_opt[i].type, &v)) { gsa_opt[i].value = v; from = "saved"; }
+        fprintf(stderr, "[gsa] %s type=%u value=%#x (%s)\n", gsa_opt[i].name, gsa_opt[i].type, gsa_opt[i].value, from);
+    }
     RET(c, 0, 0);
 }
 SHIM(GSA_GetOptionValue) {
@@ -122,8 +151,13 @@ SHIM(GSA_SetOptionValue) {
         if (getenv("AO_TRACE_GSA")) fprintf(stderr, "[gsa] set %s = %#x ignored (port-owned)\n", gsa_opt[i].name, ARG(c, 0));
         RET(c, 0, 0); return;
     }
-    gsa_opt[i].value = gsa_opt[i].type == 3 ? (ARG(c, 0) & 0xff) : ARG(c, 0);
-    if (getenv("AO_TRACE_GSA")) fprintf(stderr, "[gsa] set %s = %#x\n", gsa_opt[i].name, gsa_opt[i].value);
+    uint32_t pv;
+    if (gsa_preset_value(gsa_opt[i].name, gsa_opt[i].type, &pv)) {      // the launcher's preset owns this option
+        if (getenv("AO_TRACE_GSA")) fprintf(stderr, "[gsa] set %s = %#x ignored (launcher preset)\n", gsa_opt[i].name, ARG(c, 0));
+        RET(c, 0, 0); return;
+    }
+    uint32_t nv = gsa_opt[i].type == 3 ? (ARG(c, 0) & 0xff) : ARG(c, 0);
+    if (nv != gsa_opt[i].value) { gsa_opt[i].value = nv; gsa_save(); fprintf(stderr, "[gsa] set %s = %#x\n", gsa_opt[i].name, nv); }
     RET(c, 0, 0);
 }
 SHIM(GSA_Ok) { RET(c, 0, 0); }   // Load/SaveConfigFile (settings persist through the UE3 inis), CheckForDirtyOptions
@@ -756,35 +790,35 @@ SHIM_TABLE(origins_shims,
 // UE3 then draws a 640x480 viewport into a desktop-sized backbuffer. Do the launcher's job:
 // ResX/ResY = ORIGINS_RES (default 1920x1080), windowed — the Mac window scales the backbuffer.
 void host_path(const char *win, char *out, size_t n);
-// Sets ResX/ResY/Fullscreen in the [SystemSettings] section of a UE3 ini; adds the section (or a
-// missing key) when `add` is set. Returns 1 if the file changed.
-static int ini_system_settings(const char *win, unsigned w, unsigned h, int add) {
+// Sets the given keys in the [SystemSettings] section of a UE3 ini; adds the section (or a missing key)
+// when `add` is set. Returns 1 if the file changed.
+typedef struct { const char *key; char val[32]; } IniKV;
+static int ini_system_settings(const char *win, const IniKV *kv, int nk, int add) {
     char path[1024]; host_path(win, path, sizeof path);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    char *in = malloc((size_t)n + 1), *out = malloc((size_t)n + 512);
+    char *in = malloc((size_t)n + 1), *out = malloc((size_t)n + 64 * (size_t)nk + 64);
     if (fread(in, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(in); free(out); return 0; }
     fclose(f); in[n] = 0;
-    char val[3][32]; snprintf(val[0], 32, "%u", w); snprintf(val[1], 32, "%u", h); snprintf(val[2], 32, "False");
-    static const char *key[3] = {"ResX=", "ResY=", "Fullscreen="};
     const char *eol = strstr(in, "\r\n") ? "\r\n" : "\n";
-    size_t o = 0; int in_sec = 0, seen_sec = 0, have[3] = {0, 0, 0}, changed = 0;
+    size_t o = 0; int in_sec = 0, seen_sec = 0, have[64] = {0}, changed = 0;
     for (char *l = in;;) {
         size_t len = *l ? (strchr(l, '\n') ? (size_t)(strchr(l, '\n') - l + 1) : strlen(l)) : 0;
         int header = len && l[0] == '[';
         if ((header || !len) && in_sec && add)                 // leaving the section: add missing keys
-            for (int k = 0; k < 3; k++) if (!have[k]) { o += (size_t)sprintf(out + o, "%s%s%s", key[k], val[k], eol); changed = 1; }
+            for (int k = 0; k < nk; k++) if (!have[k]) { o += (size_t)sprintf(out + o, "%s=%s%s", kv[k].key, kv[k].val, eol); have[k] = 1; changed = 1; }
         if (!len) break;
         if (header) { in_sec = !strncmp(l, "[SystemSettings]", 16); seen_sec |= in_sec; }
         int done = 0;
         if (in_sec)
-            for (int k = 0; k < 3; k++) {
-                size_t kl = strlen(key[k]);
-                if (!strncasecmp(l, key[k], kl)) {
+            for (int k = 0; k < nk; k++) {
+                size_t kl = strlen(kv[k].key), vl = strlen(kv[k].val);
+                if (!strncasecmp(l, kv[k].key, kl) && l[kl] == '=') {
                     have[k] = 1; done = 1;
-                    if (strncasecmp(l + kl, val[k], strlen(val[k])) || (l[kl + strlen(val[k])] != '\r' && l[kl + strlen(val[k])] != '\n')) changed = 1;
-                    o += (size_t)sprintf(out + o, "%s%s%s", key[k], val[k], eol);
+                    if (strncasecmp(l + kl + 1, kv[k].val, vl) || (l[kl + 1 + vl] != '\r' && l[kl + 1 + vl] != '\n')) changed = 1;
+                    o += (size_t)sprintf(out + o, "%s=%s%s", kv[k].key, kv[k].val, eol);
+                    break;
                 }
             }
         if (!done) { memcpy(out + o, l, len); o += len; }
@@ -792,22 +826,90 @@ static int ini_system_settings(const char *win, unsigned w, unsigned h, int add)
     }
     if (!seen_sec && add) {
         o += (size_t)sprintf(out + o, "%s[SystemSettings]%s", eol, eol);
-        for (int k = 0; k < 3; k++) o += (size_t)sprintf(out + o, "%s%s%s", key[k], val[k], eol);
+        for (int k = 0; k < nk; k++) o += (size_t)sprintf(out + o, "%s=%s%s", kv[k].key, kv[k].val, eol);
         changed = 1;
     }
     if (changed && (f = fopen(path, "wb"))) { fwrite(out, 1, o, f); fclose(f); }
     free(in); free(out);
     return changed;
 }
+
+// Graphics presets (ORIGINS_QUALITY = low | medium | high | ultra, set by the launcher; unset = keep the
+// in-game settings). The game's own menu caps D3D9 renderers at Medium, but its High preset only adds
+// ordinary D3D9 effects. Its Very High needs D3D11/NVIDIA paths (HBAO+, PCSS, Bokeh DOF, TXAA,
+// tessellation) this renderer lacks, so "ultra" is High with more detail and sharper shadows instead.
+// GPU PhysX stays off: there is no CUDA here.
+static const char *const q_keys[] = {
+    "DynamicShadows", "LightEnvironmentShadows", "MotionBlur", "Distortion", "FilteredDistortion", "Reflections",
+    "AmbientOcclusion", "bAllowLightShafts", "LensFlares", "DepthOfField", "DisableHighQualityDOF", "DetailMode",
+    "MaxShadowResolution", "MaxWholeSceneDominantShadowResolution", "ShadowFilterQualityBias", "MaxAnisotropy",
+    "SkeletalMeshLODBias", "ParticleLODBias", "Bloom", "DynamicLights",
+    "AllowD3D11", "HBAO", "PCSS", "NVDOF", "bAllowTXAA", "TessellationAdaptivePixelsPerTriangle", "HardwarePhysX"};
+//                                      shadows LE  blur dist fdis refl AO  shafts flare DOF noHQ det shadow  whole shqb aniso skel part bloom dyn  d3d11 hbao pcss nvdof txaa tess hwpx
+static const char *const q_low[]    = {"False","True","False","False","False","False","False","False","False","True","True","0","256","1024","0","4","1","1","True","True","False","False","False","False","False","0","0"};
+static const char *const q_medium[] = {"True","True","False","False","True","False","False","False","False","True","True","1","512","1344","0","4","0","0","True","True","False","False","False","False","False","0","0"};
+static const char *const q_high[]   = {"True","True","True","True","True","True","True","True","True","True","False","2","512","1344","0","8","0","0","True","True","False","False","False","False","False","0","0"};
+static const char *const q_ultra[]  = {"True","True","True","True","True","True","True","True","True","True","False","2","1024","2048","1","16","0","0","True","True","False","False","False","False","False","0","0"};
+#define NQ (int)(sizeof q_keys / sizeof *q_keys)
+_Static_assert(sizeof q_low / sizeof *q_low == sizeof q_keys / sizeof *q_keys, "preset table");
+_Static_assert(sizeof q_ultra / sizeof *q_ultra == sizeof q_keys / sizeof *q_keys, "preset table");
+
+// The in-game menu's GSA options under a launcher preset (bool options; others keep the game's value).
+static const char *origins_quality;    // ORIGINS_QUALITY, set by origins_apply_settings
+static const char *gsa_preset_value(const char *name, uint32_t type, uint32_t *out) {
+    static const struct { const char *gsa, *key; } map[] = {
+        {"DynamicShadows", "DynamicShadows"}, {"MotionBlur", "MotionBlur"}, {"Distortion", "Distortion"},
+        {"LensFlares", "LensFlares"}, {"LightShafts", "bAllowLightShafts"}, {"Reflections", "Reflections"}};
+    const char *const *qv = !origins_quality ? NULL : !strcmp(origins_quality, "low") ? q_low :
+        !strcmp(origins_quality, "medium") ? q_medium : !strcmp(origins_quality, "high") ? q_high :
+        !strcmp(origins_quality, "ultra") ? q_ultra : NULL;
+    if (!qv) return NULL;
+    if (type == 2) {
+        // Enum labels in BatmanOrigins.exe (GOG): Dynamic shadows / Depth of field / Ambient occlusion share
+        // OFF 0x16ccdd0, Normal 0x16ccdd8, DX11 Enhanced 0x16ccde8. DX11 Enhanced (PCSS, Bokeh, HBAO+) needs
+        // D3D11, so presets stop at Normal; Geometry detail (Normal / DX11 tessellation) and AA stay as they are.
+        int tier = qv == q_low ? 0 : qv == q_medium ? 1 : 2;
+        static char lbl[16];
+        int on = !strcmp(name, "DynamicShadows") ? tier >= 1 : !strcmp(name, "DepthOfField") ? tier >= 1 :
+                 !strcmp(name, "AmbientOcclusion") ? tier >= 2 : -1;
+        if (on < 0) return NULL;
+        // only when the game's labels are where this EXE keeps them (another build: leave the option alone)
+        if (memcmp(MEM + 0x16ccdd0u, "O\0F\0F\0\0\0", 8) || memcmp(MEM + 0x16ccdd8u, "N\0o\0r\0m\0a\0l\0\0\0", 14)) return NULL;
+        *out = on ? 0x16ccdd8u : 0x16ccdd0u;
+        snprintf(lbl, sizeof lbl, "%s", on ? "Normal" : "OFF");
+        return lbl;
+    }
+    for (size_t m = 0; m < sizeof map / sizeof *map; m++) {
+        if (strcmp(name, map[m].gsa)) continue;
+        for (int k = 0; k < NQ; k++) if (!strcmp(q_keys[k], map[m].key)) {
+            *out = !strcmp(qv[k], "True") ? 1u : !strcmp(qv[k], "False") ? 0u : (uint32_t)atoi(qv[k]);
+            return qv[k];
+        }
+    }
+    return NULL;
+}
+
 void origins_apply_settings(void) {
     unsigned w = 1920, h = 1080;
     const char *e = getenv("ORIGINS_RES");
     if (e && sscanf(e, "%ux%u", &w, &h) != 2) { w = 1920; h = 1080; }
     origins_w = w; origins_h = h; origins_fs = getenv("ORIGINS_FULLSCREEN") != NULL;
+    IniKV kv[3 + NQ]; int nk = 0;
+    kv[nk].key = "ResX"; snprintf(kv[nk++].val, 32, "%u", w);
+    kv[nk].key = "ResY"; snprintf(kv[nk++].val, 32, "%u", h);
+    kv[nk].key = "Fullscreen"; snprintf(kv[nk++].val, 32, "False");
+    const char *q = getenv("ORIGINS_QUALITY"), *const *qv = NULL;
+    if (q && !strcmp(q, "low")) qv = q_low;
+    else if (q && !strcmp(q, "medium")) qv = q_medium;
+    else if (q && !strcmp(q, "high")) qv = q_high;
+    else if (q && !strcmp(q, "ultra")) qv = q_ultra;
+    if (qv) origins_quality = q;
+    if (qv) for (int i = 0; i < NQ; i++) { kv[nk].key = q_keys[i]; snprintf(kv[nk++].val, 32, "%s", qv[i]); }
     // The launcher's job: UserEngine.ini [SystemSettings] overrides BmEngine.ini, which UE3 regenerates.
-    int u = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\UserEngine.ini", w, h, 1);
-    int b = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\BmEngine.ini", w, h, 0);
-    fprintf(stderr, "[origins] SystemSettings: %ux%u windowed%s%s\n", w, h, u ? " (UserEngine.ini written)" : "", b ? " (BmEngine.ini written)" : "");
+    int u = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\UserEngine.ini", kv, nk, 1);
+    int b = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\BmEngine.ini", kv, nk, 0);
+    fprintf(stderr, "[origins] SystemSettings: %ux%u windowed, quality %s%s%s\n", w, h, qv ? q : "from game menu",
+            u ? " (UserEngine.ini written)" : "", b ? " (BmEngine.ini written)" : "");
     { void host_append_args(const char *); char a[96];
       snprintf(a, sizeof a, "%s ResX=%u ResY=%u", getenv("ORIGINS_FULLSCREEN") ? "-fullscreen" : "-windowed", w, h);
       host_append_args(a); fprintf(stderr, "[origins] command line += %s\n", a); }
