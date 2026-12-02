@@ -41,7 +41,10 @@ static const struct { uint8_t vk; char ch; } dikmap[256] = {
     [0x3D] = {0x72, 0}, [0x3E] = {0x73, 0}, [0x3F] = {0x74, 0}, [0x40] = {0x75, 0}, [0x41] = {0x76, 0}, [0x42] = {0x77, 0},
     [0x43] = {0x78, 0}, [0x44] = {0x79, 0}, [0x57] = {0x7A, 0}, [0x58] = {0x7B, 0}, [0xD3] = {0x2E, 0}, [0xC7] = {0x24, 0},
     [0xCF] = {0x23, 0}, [0xC9] = {0x21, 0}, [0xD1] = {0x22, 0}, [0x9C] = {0x0D, 13}, [0x3A] = {0x14, 0},
+    [0x9D] = {0x11, 0}, [0xB8] = {0x12, 0},
 };
+// VK_LSHIFT..VK_RMENU (0xA0..0xA5): the side-specific keys UE3 polls with GetKeyState each frame
+static const uint8_t lr_dik[6] = {0x2A, 0x36, 0x1D, 0x9D, 0x38, 0xB8};
 void host_post_message(uint32_t msg, uint32_t wp, uint32_t lp) __attribute__((weak));
 void host_post_message(uint32_t msg, uint32_t wp, uint32_t lp) { (void)msg; (void)wp; (void)lp; }
 void input_key(int dik, int down) {
@@ -71,7 +74,7 @@ void input_mouse_move(int dx, int dy) {
 // WM_MOUSEMOVE / button / wheel messages a Win32 window receives. DirectInput state above is fed as well.
 static volatile int cur_x, cur_y;
 static uint32_t mk_flags(void) {
-    return (mbtn[0] ? 1u : 0) | (mbtn[1] ? 2u : 0) | (keys[0x2A] || keys[0x36] ? 4u : 0) | (keys[0x1D] ? 8u : 0) |
+    return (mbtn[0] ? 1u : 0) | (mbtn[1] ? 2u : 0) | (keys[0x2A] || keys[0x36] ? 4u : 0) | (keys[0x1D] || keys[0x9D] ? 8u : 0) |
            (mbtn[2] ? 0x10u : 0) | (mbtn[3] ? 0x20u : 0) | (mbtn[4] ? 0x40u : 0);
 }
 static uint32_t cur_lparam(void) { return ((uint32_t)(uint16_t)cur_x) | ((uint32_t)(uint16_t)cur_y << 16); }
@@ -173,6 +176,10 @@ uint32_t input_map_vk(uint32_t code, uint32_t map_type) {
         for (int dik = 1; dik < 256; dik++) if (dikmap[dik].vk == code) return (uint32_t)dik;
         return 0;
     }
+    if (map_type == 3) { // MAPVK_VSC_TO_VK_EX: left/right modifiers
+        uint32_t dik = (code & 0x7F) | ((code & 0x80) || (code & 0xFF00) == 0xE000 ? 0x80 : 0);   // 0xE01D = right Ctrl
+        for (int i = 0; i < 6; i++) if (lr_dik[i] == dik) return 0xA0u + (uint32_t)i;
+    }
     if (map_type == 1 || map_type == 3) { // MAPVK_VSC_TO_VK / EX
         return code < 256 ? dikmap[code].vk : 0;
     }
@@ -186,6 +193,7 @@ uint32_t input_map_vk(uint32_t code, uint32_t map_type) {
     return 0;
 }
 int input_vk_down(int vk) {
+    if (vk >= 0xA0 && vk <= 0xA5) { pthread_mutex_lock(&lk); int d = keys[lr_dik[vk - 0xA0]] != 0; pthread_mutex_unlock(&lk); return d; }
     pthread_mutex_lock(&lk);
     int down = 0;
     for (int dik = 1; dik < 256; dik++) if (dikmap[dik].vk == vk && keys[dik]) { down = 1; break; }

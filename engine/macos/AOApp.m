@@ -771,9 +771,15 @@ static NSString *exeHash(NSURL *url) {
     }
     case NSEventTypeFlagsChanged: {
         NSEventModifierFlags f = e.modifierFlags;
-        input_key(0x2A, (f & NSEventModifierFlagShift) != 0);
-        input_key(0x1D, (f & NSEventModifierFlagControl) != 0);
-        input_key(0x38, (f & NSEventModifierFlagOption) != 0);
+        // Left/right from the device-dependent bits (NX_DEVICE*KEYMASK); plain flag alone counts as left.
+        unsigned long d = (unsigned long)f;
+        int sh = (f & NSEventModifierFlagShift) != 0, ct = (f & NSEventModifierFlagControl) != 0, op = (f & NSEventModifierFlagOption) != 0;
+        int rsh = sh && (d & 0x4), lsh = sh && ((d & 0x2) || !rsh);
+        int rct = ct && (d & 0x2000), lct = ct && ((d & 0x1) || !rct);
+        int rop = op && (d & 0x40), lop = op && ((d & 0x20) || !rop);
+        input_key(0x2A, lsh); input_key(0x36, rsh);
+        input_key(0x1D, lct); input_key(0x9D, rct);
+        input_key(0x38, lop); input_key(0xB8, rop);
         input_key(0x3A, (f & NSEventModifierFlagCapsLock) != 0);
         return;
     }
