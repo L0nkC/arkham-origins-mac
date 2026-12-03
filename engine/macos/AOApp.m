@@ -764,6 +764,13 @@ static NSString *exeHash(NSURL *url) {
     case NSEventTypeKeyDown:
     case NSEventTypeKeyUp: {
         if (e.modifierFlags & NSEventModifierFlagCommand) return;
+        // F12: request a renderer frame capture (developer aid; only when Logs/<game>/f12-capture exists)
+        if (e.type == NSEventTypeKeyDown && e.keyCode == 0x6F && !e.isARepeat &&
+            [NSFileManager.defaultManager fileExistsAtPath:[NSHomeDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Library/Logs/%@/f12-capture", GAME_DIR]]]) {
+            NSString *f = [NSHomeDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Library/Logs/%@/capture-now", GAME_DIR]];
+            [NSData.data writeToFile:f atomically:NO];
+            fprintf(stderr, "[app] F12: frame capture requested\n");
+        }
         if (e.keyCode < 128 && mac2dik[e.keyCode]) {
             input_key(mac2dik[e.keyCode], e.type == NSEventTypeKeyDown);
         }
@@ -1117,6 +1124,9 @@ static NSString *exeHash(NSURL *url) {
     [fm createDirectoryAtURL:logDir withIntermediateDirectories:YES attributes:nil error:NULL];
     NSURL *logURL = [logDir URLByAppendingPathComponent:GAME_LOG];
     if (!getenv("AO_STDERR") && !isatty(STDERR_FILENO)) {
+        // keep the previous run's log (a crash is often followed by a relaunch that would overwrite it)
+        NSURL *prevURL = [logDir URLByAppendingPathComponent:[GAME_LOG stringByAppendingString:@".prev"]];
+        rename(logURL.fileSystemRepresentation, prevURL.fileSystemRepresentation);
         freopen(logURL.fileSystemRepresentation, "w", stderr);
         setvbuf(stderr, NULL, _IONBF, 0);
     }
@@ -1421,6 +1431,7 @@ static NSString *exeHash(NSURL *url) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
+    fprintf(stderr, "[app] applicationWillTerminate (window closed or Quit from the menu)\n");
     if (self.borderlessFullscreen) {
         NSApp.presentationOptions = NSApplicationPresentationDefault;
     }

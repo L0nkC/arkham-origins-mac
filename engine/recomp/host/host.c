@@ -64,6 +64,7 @@ static uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, MEM + a, 2); return v;
 // ---- imports ---------------------------------------------------------------------------------
 HostImport host_imports[MAX_IMPORTS];
 int host_import_count;
+_Thread_local int host_import_current;   // index of the import/COM thunk being run (for generic stubs)
 void host_sync_boundary(CPU *c);
 
 int guest_module_resolve(const char *dll, const char *name, uint32_t *out);
@@ -82,7 +83,7 @@ void host_bind_imports(uint32_t base) {
         for (; rd32(ilt); ilt += 4, iat += 4) {
             uint32_t e = rd32(ilt);
             {   // imports of a recompiled guest DLL bind to its real export, not to a host shim
-                char nm[128]; uint32_t addr;
+                char nm[512]; uint32_t addr;   // C++ mangled exports (NVIDIA ShadowLib) exceed 127 chars
                 if (e & 0x80000000u) snprintf(nm, sizeof nm, "#%u", e & 0xFFFF);
                 else snprintf(nm, sizeof nm, "%s", (const char *)MEM + base + e + 2);
                 if (guest_module_resolve(dll, nm, &addr)) {
@@ -124,6 +125,7 @@ void rt_import_call(CPU *c, uint32_t addr) {
     if (trace) fprintf(stderr, "[imp] %s!%s(%#x, %#x, %#x, %#x)\n", hi->dll, hi->name,
                        G32(REG(c, R_ESP) + 4), G32(REG(c, R_ESP) + 8), G32(REG(c, R_ESP) + 12), G32(REG(c, R_ESP) + 16));
     CPU *previous_import=import_cpu;import_cpu=c;
+    host_import_current = i;
     hi->fn(c);
     import_cpu=previous_import;
     if (trace) fprintf(stderr, "[imp]   -> %#x\n", REG(c, R_EAX));
@@ -203,6 +205,7 @@ void rt_diag_return(CPU *c,uint32_t site,uint32_t callee) {
         site,callee,REG(c,0),REG(c,4),REG(c,16),REG(c,20));
 }
 
+static void on_exit_log(void) { static const char m[] = "[host] process exiting (exit() called)\n"; write(STDERR_FILENO, m, sizeof m - 1); }
 static void on_fault(int sig, siginfo_t *si, void *uctx) {
     (void)uctx;
     uintptr_t raw = si ? (uintptr_t)si->si_addr : 0;
@@ -226,6 +229,11 @@ static void install_fault_handler(void) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGTRAP, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
+    atexit(on_exit_log);
 }
 
 // A Finder/`open` launch inherits a soft descriptor limit of a few hundred (356 observed), while

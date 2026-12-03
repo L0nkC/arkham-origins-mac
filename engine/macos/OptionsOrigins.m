@@ -20,6 +20,7 @@ typedef struct {
     AODisplayMode displayMode;
     int maxFps;                  // 0 = unlocked (VSync then has no effect)
     BOOL vsync;
+    int renderer;                // 11 = DirectX 11 (Metal), 9 = DirectX 9 (the v1.x renderer)
     BOOL metalHUD;
     BOOL skipLauncher;
 } OriginsOptions;
@@ -40,6 +41,7 @@ static OriginsOptions loadOptions(void) {
     o.maxFps = intPref(@"MaxFPS", 60);
     if (o.maxFps != 0 && o.maxFps != 30 && o.maxFps != 60 && o.maxFps != 90 && o.maxFps != 120) o.maxFps = 60;
     o.vsync = intPref(@"VSync", 1) != 0;
+    o.renderer = intPref(@"Renderer", 11) == 9 ? 9 : 11;
     o.metalHUD = intPref(@"MetalHUD", 0) != 0;
     o.skipLauncher = intPref(@"SkipLauncher", 0) != 0;
     return o;
@@ -55,6 +57,7 @@ static void saveOptions(OriginsOptions o) {
     [ud setInteger:o.displayMode forKey:prefKey(@"DisplayMode")];
     [ud setInteger:o.maxFps forKey:prefKey(@"MaxFPS")];
     [ud setBool:o.vsync forKey:prefKey(@"VSync")];
+    [ud setInteger:o.renderer forKey:prefKey(@"Renderer")];
     [ud setBool:o.metalHUD forKey:prefKey(@"MetalHUD")];
     [ud setBool:o.skipLauncher forKey:prefKey(@"SkipLauncher")];
     [ud synchronize];
@@ -62,6 +65,7 @@ static void saveOptions(OriginsOptions o) {
 
 static AOLaunchSettings launchSettings(OriginsOptions o) {
     // the window/output stage runs at full display size; the game's own resolution goes through ORIGINS_RES
+    setenv("ORIGINS_D3D11", o.renderer == 9 ? "0" : "1", 0);   // read by d3d11.m when the game starts
     return (AOLaunchSettings){100, o.upscaler, o.antiAliasing, o.displayMode, o.maxFps, o.vsync, 0, o.metalHUD};
 }
 
@@ -69,7 +73,7 @@ static AOLaunchSettings launchSettings(OriginsOptions o) {
 @property (nonatomic) unsigned nativeW, nativeH, fullPanelH;
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, copy) void (^onPlay)(AOLaunchSettings);
-@property (nonatomic, strong) NSPopUpButton *displayPopup, *resPopup, *qualityPopup, *upscalerPopup, *aaPopup, *fpsPopup;
+@property (nonatomic, strong) NSPopUpButton *rendererPopup, *displayPopup, *resPopup, *qualityPopup, *upscalerPopup, *aaPopup, *fpsPopup;
 @property (nonatomic) OriginsOptions chosen;
 @property (nonatomic) BOOL hasChosen;
 @property (nonatomic, strong) NSButton *vsyncCheck, *hudCheck, *skipCheck;
@@ -157,6 +161,10 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     NSTextField *qualityHint = [NSTextField labelWithString:@"Overrides the game's menu, which stops at Medium."];
     qualityHint.textColor = NSColor.secondaryLabelColor;
     qualityHint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    self.rendererPopup = popup(@[@"DirectX 11 (recommended)", @"DirectX 9 (v1.x renderer)"], @[@11, @9], o.renderer, nil, NULL);
+    NSTextField *rendererHint = [NSTextField labelWithString:@"DirectX 11 adds the cape, snow and NVIDIA effects."];
+    rendererHint.textColor = NSColor.secondaryLabelColor;
+    rendererHint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     self.upscalerPopup = popup(@[@"MetalFX (sharper)", @"Bilinear"], @[@1, @0], o.upscaler, nil, NULL);
     self.aaPopup = popup(@[@"Off (use the game's own)", @"SMAA", @"FXAA"], @[@0, @1, @2], o.antiAliasing, nil, NULL);
     self.fpsPopup = popup(@[@"60 FPS (recommended)", @"30 FPS", @"90 FPS", @"120 FPS", @"Unlocked (no VSync)"], @[@60, @30, @90, @120, @0],
@@ -175,6 +183,8 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
         @[[NSGridCell emptyContentView], resHint],
         @[label(@"Graphics quality:"), self.qualityPopup],
         @[[NSGridCell emptyContentView], qualityHint],
+        @[label(@"Renderer:"), self.rendererPopup],
+        @[[NSGridCell emptyContentView], rendererHint],
         @[label(@"Upscaling:"), self.upscalerPopup],
         @[label(@"Extra anti-aliasing:"), self.aaPopup],
         @[label(@"Frame limit:"), self.fpsPopup],
@@ -185,6 +195,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
     [grid rowAtIndex:2].topPadding = -6;
     [grid rowAtIndex:4].topPadding = -6;
+    [grid rowAtIndex:6].topPadding = -6;
 
     NSButton *quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitClicked:)];
     quit.keyEquivalent = @"\033";
@@ -199,7 +210,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     root.edgeInsets = NSEdgeInsetsMake(24, 24, 20, 24);
     [buttons.widthAnchor constraintEqualToAnchor:grid.widthAnchor].active = YES;
 
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 420)
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 470)
                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                                 backing:NSBackingStoreBuffered defer:NO];
     self.window.title = GAME_TITLE;
@@ -226,6 +237,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     o.antiAliasing = (int)self.aaPopup.selectedItem.tag;
     o.maxFps = (int)self.fpsPopup.selectedItem.tag;
     o.vsync = self.vsyncCheck.state == NSControlStateValueOn;
+    o.renderer = (int)self.rendererPopup.selectedItem.tag;
     o.metalHUD = self.hudCheck.state == NSControlStateValueOn;
     o.skipLauncher = self.skipCheck.state == NSControlStateValueOn;
     saveOptions(o);

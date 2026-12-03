@@ -99,7 +99,7 @@ def main():
 
     sources = [M / n for n in ('AOApp.m', 'AOGameView.m', 'AOPad.c', 'AODisplay.c', 'AOLSFG.m', 'OptionsOrigins.m',
                                'AOAudioMixer.c', 'AONativeMedia.m', 'AONativeVideo.m')]
-    sources += [H / 'd3d9_metal.m', H / 'dshow.m', R / 'rt_dispatch.c']
+    sources += [H / 'd3d9_metal.m', H / 'd3d11.m', H / 'dshow.m', R / 'rt_dispatch.c']
     sources += sorted(H.glob('*.c'))
     if not args.host_check:
         for d in [args.generated] + args.extra_generated:
@@ -180,7 +180,7 @@ def main():
         info = dict(
             CFBundleDevelopmentRegion='en', CFBundleExecutable=EXE_NAME, CFBundleName=APP_NAME,
             CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID, CFBundlePackageType='APPL',
-            CFBundleVersion='4', CFBundleShortVersionString='1.3', CFBundleInfoDictionaryVersion='6.0',
+            CFBundleVersion='5', CFBundleShortVersionString='2.0', CFBundleInfoDictionaryVersion='6.0',
             LSMinimumSystemVersion=target, LSApplicationCategoryType='public.app-category.games',
             NSHighResolutionCapable=True, NSPrefersDisplaySafeAreaCompatibilityMode=False,
             GCSupportedGameControllers=[{'ProfileName': 'ExtendedGamepad'}],

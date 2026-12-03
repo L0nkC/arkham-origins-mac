@@ -53,19 +53,19 @@ static void forward_w2a(CPU *c, const char *name, int nargs, int idx) {
 
 // ---- D3D10/11, DXGI, compilers (stdcall): fail so UE3 keeps its D3D9 renderer ---------------------
 #define E_FAIL_ 0x80004005u
-SHIM(D3D11CreateDevice) {           // 10 args; ppDevice=7, pFeatureLevel=8, ppImmediateContext=9
-    for (int i = 7; i <= 9; i++) if (ARG(c, i)) P32(ARG(c, i), 0);
-    fprintf(stderr, "[origins] D3D11CreateDevice -> E_FAIL (D3D9 renderer)\n");
-    RET(c, E_FAIL_, 10);
-}
-SHIM(CreateDXGIFactory1) { if (ARG(c, 1)) P32(ARG(c, 1), 0); RET(c, 0x887A0004u /* DXGI_ERROR_UNSUPPORTED */, 2); }
+// D3D11CreateDevice / CreateDXGIFactory1: d3d11.c
 SHIM(D3D10PreprocessShader) { if (ARG(c, 5)) P32(ARG(c, 5), 0); if (ARG(c, 6)) P32(ARG(c, 6), 0); RET(c, E_FAIL_, 7); }
 SHIM(DwmSetWindowAttribute) { RET(c, 0, 4); }
-SHIM(D3DCompile) { if (ARG(c, 9)) P32(ARG(c, 9), 0); if (ARG(c, 10)) P32(ARG(c, 10), 0); RET(c, E_FAIL_, 11); }
-SHIM(D3DReflect) { if (ARG(c, 3)) P32(ARG(c, 3), 0); RET(c, E_FAIL_, 4); }
+static void log_compile(const char *fn, uint32_t name, uint32_t entry, uint32_t target) {
+    static int n; if (n++ >= 20) return;
+    fprintf(stderr, "[d3d11] %s(%s, entry %s, target %s) -> E_FAIL (no HLSL compiler)\n", fn, name ? GSTR(name) : "-",
+            entry ? GSTR(entry) : "-", target ? GSTR(target) : "-");
+}
+SHIM(D3DCompile) { log_compile("D3DCompile", ARG(c, 2), ARG(c, 5), ARG(c, 6)); if (ARG(c, 9)) P32(ARG(c, 9), 0); if (ARG(c, 10)) P32(ARG(c, 10), 0); RET(c, E_FAIL_, 11); }
+SHIM(D3DReflect) { static int n; if (n++ < 5) fprintf(stderr, "[d3d11] D3DReflect -> E_FAIL\n"); if (ARG(c, 3)) P32(ARG(c, 3), 0); RET(c, E_FAIL_, 4); }
 SHIM(D3DStripShader) { if (ARG(c, 3)) P32(ARG(c, 3), 0); RET(c, E_FAIL_, 4); }
 SHIM(D3DPreprocess) { if (ARG(c, 5)) P32(ARG(c, 5), 0); if (ARG(c, 6)) P32(ARG(c, 6), 0); RET(c, E_FAIL_, 7); }
-SHIM(D3DX11CompileFromMemory) { for (int i = 10; i <= 12; i++) if (ARG(c, i)) P32(ARG(c, i), 0); RET(c, E_FAIL_, 13); }
+SHIM(D3DX11CompileFromMemory) { log_compile("D3DX11CompileFromMemory", ARG(c, 2), ARG(c, 5), ARG(c, 6)); for (int i = 10; i <= 12; i++) if (ARG(c, i)) P32(ARG(c, i), 0); RET(c, E_FAIL_, 13); }
 SHIM(D3DX11CheckVersion) { RET(c, 1, 2); }
 SHIM(D3DPERF_BeginEvent) { RET(c, 0, 2); }
 SHIM(D3DPERF_EndEvent) { RET(c, 0, 0); }
@@ -121,6 +121,19 @@ static void gsa_save(void) {
         if (gsa_opt[i].type != 2 || (gsa_opt[i].value >= 0x400000u && gsa_opt[i].value < 0x2000000u)) fprintf(f, "%s=%u:%x\n", gsa_opt[i].name, gsa_opt[i].type, gsa_opt[i].value);
     fclose(f);
 }
+// "DX11 Enhanced" Shadows / Depth of Field / Ambient Occlusion run NVIDIA's ShadowLib, NVDOF and HBAO+ libraries.
+// ShadowLib and HBAO+ are recompiled guest modules (guest_modules.c); NVDOF needs compute and geometry shaders the
+// Metal backend lacks, so it stays stubbed and Depth of Field is held at "Normal" (labels OFF / Normal /
+// DX11 Enhanced are 16 bytes apart in the EXE). ORIGINS_NV_ENHANCED=1 lets it through.
+static int gsa_label_is(uint32_t w, const char *want) { char n[48]; gsa_name(w, n, sizeof n); return !strcmp(n, want); }
+static uint32_t gsa_limit(const char *name, uint32_t type, uint32_t v) {
+    if (type != 2 || getenv("ORIGINS_NV_ENHANCED")) return v;
+    int origins_nv_disabled(void);
+    if (strcmp(name, "DepthOfField") && !(origins_nv_disabled() && (!strcmp(name, "DynamicShadows") || !strcmp(name, "AmbientOcclusion")))) return v;
+    if (v < 0x400000u || v >= 0x2000000u || !gsa_label_is(v, "DX11 Enhanced") || !gsa_label_is(v - 0x10, "Normal")) return v;
+    fprintf(stderr, "[gsa] %s: DX11 Enhanced needs NVIDIA's library (not supported yet), using Normal\n", name);
+    return v - 0x10;
+}
 SHIM(GSA_Initialize) { RET(c, 0, 0); }
 SHIM(GSA_RegisterOption) {
     uint32_t d = ARG(c, 0); int i = gsa_find(G32(d));
@@ -135,6 +148,7 @@ SHIM(GSA_RegisterOption) {
         uint32_t v; const char *from = "game";
         if (gsa_preset_value(gsa_opt[i].name, gsa_opt[i].type, &v)) { gsa_opt[i].value = v; from = "launcher preset"; }
         else if (gsa_saved(gsa_opt[i].name, gsa_opt[i].type, &v)) { gsa_opt[i].value = v; from = "saved"; }
+        gsa_opt[i].value = gsa_limit(gsa_opt[i].name, gsa_opt[i].type, gsa_opt[i].value);
         fprintf(stderr, "[gsa] %s type=%u value=%#x (%s)\n", gsa_opt[i].name, gsa_opt[i].type, gsa_opt[i].value, from);
     }
     RET(c, 0, 0);
@@ -156,7 +170,7 @@ SHIM(GSA_SetOptionValue) {
         if (getenv("AO_TRACE_GSA")) fprintf(stderr, "[gsa] set %s = %#x ignored (launcher preset)\n", gsa_opt[i].name, ARG(c, 0));
         RET(c, 0, 0); return;
     }
-    uint32_t nv = gsa_opt[i].type == 3 ? (ARG(c, 0) & 0xff) : ARG(c, 0);
+    uint32_t nv = gsa_opt[i].type == 3 ? (ARG(c, 0) & 0xff) : gsa_limit(gsa_opt[i].name, gsa_opt[i].type, ARG(c, 0));
     if (nv != gsa_opt[i].value) { gsa_opt[i].value = nv; gsa_save(); fprintf(stderr, "[gsa] set %s = %#x\n", gsa_opt[i].name, nv); }
     RET(c, 0, 0);
 }
@@ -671,7 +685,7 @@ SHIM(msvcp_Xout_of_range) { fprintf(stderr, "[origins] std::out_of_range: %s\n",
 #define N(name, fn) { name, fn##_ },
 SHIM_TABLE(origins_shims,
     // D3D10/11, DXGI, compilers, D3DX, D3DPERF
-    E(D3D11CreateDevice) E(CreateDXGIFactory1) E(D3D10PreprocessShader) E(DwmSetWindowAttribute)
+    E(D3D10PreprocessShader) E(DwmSetWindowAttribute)
     E(D3DCompile) E(D3DReflect) E(D3DStripShader) E(D3DPreprocess) E(D3DX11CompileFromMemory) E(D3DX11CheckVersion)
     E(D3DPERF_BeginEvent) E(D3DPERF_EndEvent) E(D3DXDebugMute) E(D3DXCheckVersion) E(D3DXGetShaderConstantTableEx)
     E(D3DXPreprocessShader) E(D3DXDisassembleShader)
@@ -696,7 +710,7 @@ SHIM_TABLE(origins_shims,
     GF("?NV_ShadowLib_DevModeDisplayExternalMap@@YA?AW4NV_ShadowLib_Status@@QIAUNV_ShadowLib_Ctx@@PAIPAUID3D11RenderTargetView@@PAUNV_ShadowLib_ExternalMapDesc@@PAUID3D11ShaderResourceView@@IIIM@Z")
     GF("?NV_ShadowLib_DevModeDisplayBuffer@@YA?AW4NV_ShadowLib_Status@@QIAUNV_ShadowLib_Ctx@@PAIPAUID3D11RenderTargetView@@Ugfsdk_float2@@@Z")
     GF("?NV_ShadowLib_ModulateBuffer@@YA?AW4NV_ShadowLib_Status@@QIAUNV_ShadowLib_Ctx@@PAIPAUID3D11RenderTargetView@@Ugfsdk_float3@@@Z")
-    GF("NV_PSM_Init") GF("NV_PSM_CreateVertexShader") GF("NV_PSM_GetParticleShadowMapDesc")
+    GF("NV_PSM_Init") GF("NV_PSM_GetParticleShadowMapDesc")
     GF("NV_PSM_CreateParticleShadowMap") GF("NV_PSM_ClearParticleShadowMap") GF("NV_PSM_PSSetPSMShaderResource")
     GF("NV_PSM_OMSetPSMRenderTarget") GF("NV_PSM_DrawIndexed") GF("NV_PSM_ReleaseParticleShadowMap")
     N("NV_PSM_Uninit", GFSDKVoid)
@@ -905,12 +919,21 @@ void origins_apply_settings(void) {
     else if (q && !strcmp(q, "ultra")) qv = q_ultra;
     if (qv) origins_quality = q;
     if (qv) for (int i = 0; i < NQ; i++) { kv[nk].key = q_keys[i]; snprintf(kv[nk++].val, 32, "%s", qv[i]); }
+    // DX11 renderer (d3d11.c): the engine only creates a D3D11 device when its settings allow it
+    int d3d11_enabled(void);
+    if (d3d11_enabled()) {
+        int k = 0; while (k < nk && strcmp(kv[k].key, "AllowD3D11")) k++;
+        if (k == nk) { kv[nk].key = "AllowD3D11"; nk++; }
+        snprintf(kv[k].val, 32, "True");
+    }
     // The launcher's job: UserEngine.ini [SystemSettings] overrides BmEngine.ini, which UE3 regenerates.
     int u = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\UserEngine.ini", kv, nk, 1);
     int b = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\BmEngine.ini", kv, nk, 0);
-    fprintf(stderr, "[origins] SystemSettings: %ux%u windowed, quality %s%s%s\n", w, h, qv ? q : "from game menu",
+    fprintf(stderr, "[origins] SystemSettings: %ux%u windowed, quality %s, renderer %s%s%s\n", w, h, qv ? q : "from game menu",
+            d3d11_enabled() ? "D3D11" : "D3D9",
             u ? " (UserEngine.ini written)" : "", b ? " (BmEngine.ini written)" : "");
     { void host_append_args(const char *); char a[96];
-      snprintf(a, sizeof a, "%s ResX=%u ResY=%u", getenv("ORIGINS_FULLSCREEN") ? "-fullscreen" : "-windowed", w, h);
+      snprintf(a, sizeof a, "%s ResX=%u ResY=%u%s", getenv("ORIGINS_FULLSCREEN") ? "-fullscreen" : "-windowed", w, h,
+               d3d11_enabled() ? " -d3d11" : "");
       host_append_args(a); fprintf(stderr, "[origins] command line += %s\n", a); }
 }

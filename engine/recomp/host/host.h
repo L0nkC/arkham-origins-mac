@@ -12,9 +12,10 @@
 enum { TRAP_IMPORT = 8 };
 
 typedef void (*ShimFn)(CPU *c);
-typedef struct { char dll[64]; char name[96]; ShimFn fn; } HostImport;
+typedef struct { char dll[64]; char name[256]; ShimFn fn; } HostImport;
 extern HostImport host_imports[MAX_IMPORTS];
 extern int host_import_count;
+extern _Thread_local int host_import_current;
 extern uint32_t host_image_base;
 extern uint32_t host_text_start, host_text_end;
 const char *host_exe_name(void);

@@ -41,6 +41,8 @@ static GuestModule mods[] = {
     MOD("APEX_ParticlesCHECKED_x86.dll", "", 0x10d60000u, 0x11262000u, apex_particleschecked_x86),
     MOD("APEX_TurbulenceFSCHECKED_x86.dll", "", 0x11270000u, 0x114d2000u, apex_turbulencefschecked_x86),
     MOD("common.dll", "", 0x114e0000u, 0x11549000u, common),    // GOG's Steam API on Galaxy (galaxy.c)
+    MOD("GFSDK_SSAO.win32.dll", "", 0x11550000u, 0x11576000u, gfsdk_ssao_win32),            // NVIDIA HBAO+
+    MOD("GFSDK_ShadowLib.win32.dll", "", 0x11580000u, 0x11861000u, gfsdk_shadowlib_win32),  // NVIDIA ShadowLib
 };
 #define NGM ((int)(sizeof mods / sizeof *mods))
 // Diagnostics: ORIGINS_INTERP_MODULES="apex_destructiblechecked_x86,physxcore" (table ids without "gm_", or
@@ -160,11 +162,24 @@ static uint32_t export_lookup(int i, const char *name, uint32_t ordinal, int dep
     return base + f;
 }
 
+// Escape hatch, read once per launch: ~/Library/Logs/ArkhamOrigins/no-nvidia-libs present -> NVIDIA's HBAO+ and
+// ShadowLib are not loaded (their imports go to the host stubs) and their options are held at Normal (shims_origins.c).
+int origins_nv_disabled(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *home = getenv("HOME"); char p[1024];
+        snprintf(p, sizeof p, "%s/Library/Logs/ArkhamOrigins/no-nvidia-libs", home ? home : "/tmp");
+        FILE *f = fopen(p, "r"); v = f != NULL; if (f) fclose(f);
+        if (v) fprintf(stderr, "[modules] no-nvidia-libs present: HBAO+ and ShadowLib disabled\n");
+    }
+    return v;
+}
+static int nv_blocked(int i) { return !strncasecmp(mods[i].file, "GFSDK_", 6) && origins_nv_disabled(); }
 // Called by the import binder for every (dll, name). Returns 1 and the address when `dll` is a guest
 // module; 0 sends the import to the host shims.
 int guest_module_resolve(const char *dll, const char *name, uint32_t *out) {
     int i = find_by_name(dll);
-    if (i < 0) return 0;
+    if (i < 0 || nv_blocked(i)) return 0;
     if (!mods[i].state && !map_module(i)) return 0;
     uint32_t a = name[0] == '#' ? export_lookup(i, NULL, (uint32_t)atoi(name + 1), 0) : export_lookup(i, name, 0, 0);
     if (!a) fprintf(stderr, "[modules] %s has no export %s\n", mods[i].file, name);
@@ -208,7 +223,7 @@ void guest_modules_set_exe(const char *exe_path) {
 // handle for GetModuleHandle (load=0) or LoadLibrary (load=1); 0 when `name` is not a guest module
 uint32_t guest_module_handle(CPU *c, const char *name, int load) {
     int i = find_by_name(name);
-    if (i < 0) return 0;
+    if (i < 0 || nv_blocked(i)) return 0;
     if (!mods[i].state) {
         if (!load || !map_module(i)) return 0;
     }

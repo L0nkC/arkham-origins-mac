@@ -46,17 +46,26 @@ static inline int fn_index(uint32_t a) {
 }
 
 
+#define RC_N 8192u
+static uint64_t rc_cache[RC_N];
+static inline intptr_t rc_base(void) { return (intptr_t)(void *)&rt_fallback; }
 void rt_call(CPU *c, uint32_t a) {
     if (a >= 0xFEE00000u && a < 0xFEE10000u) {
         rt_import_call(c, a);
         return;
     }
     if (a >= 0xFEE20000u && a < 0xFEE30000u) { rt_script_call(c, a); return; }
+    // call-target cache: (guest address, code offset) packed in one atomic 64-bit word, 128 KB -> stays in cache;
+    // the address -> function table it fronts is 64 MB, so every lookup there was a cache miss
+    uint32_t h = (a ^ (a >> 12) ^ (a >> 24)) & (RC_N - 1);
+    uint64_t e = __atomic_load_n(&rc_cache[h], __ATOMIC_RELAXED);
+    if (e && (uint32_t)(e >> 32) == a) { ((GuestFn)(void *)(rc_base() + (intptr_t)(int32_t)(uint32_t)e))(c); return; }
     int i = fn_index(a);
-    if (i >= 0) { rt_fn_ptr[i](c); return; }
-    GuestFn m = rt_module_fn(a);
-    if (m) { m(c); return; }
-    rt_fallback(c, a);
+    GuestFn f = i >= 0 ? rt_fn_ptr[i] : rt_module_fn(a);
+    if (!f) { rt_fallback(c, a); return; }
+    intptr_t off = (intptr_t)(void *)f - rc_base();
+    if (off == (intptr_t)(int32_t)off) __atomic_store_n(&rc_cache[h], ((uint64_t)a << 32) | (uint32_t)(int32_t)off, __ATOMIC_RELAXED);
+    f(c);
 }
 
 int rt_has_fn(uint32_t a) { return fn_index(a) >= 0 || rt_module_fn(a) != NULL; }

@@ -52,6 +52,30 @@ static void D3DXMatrixInverse_(CPU *c) {
     for (int i = 0; i < 16; i++) o[i] = (float)(inv[i] / det);
     RET(c, ARG(c, 0), 3);
 }
+// D3DX left-handed view / projection builders (row-major, v*M), as documented for d3dx9
+static void D3DXMatrixLookAtLH_(CPU *c) {
+    const float *e = M(ARG(c, 1)), *a = M(ARG(c, 2)), *u = M(ARG(c, 3));
+    float z[3] = {a[0] - e[0], a[1] - e[1], a[2] - e[2]}, x[3], y[3], l;
+    l = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]); if (l > 0) for (int i = 0; i < 3; i++) z[i] /= l;
+    x[0] = u[1] * z[2] - u[2] * z[1]; x[1] = u[2] * z[0] - u[0] * z[2]; x[2] = u[0] * z[1] - u[1] * z[0];
+    l = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]); if (l > 0) for (int i = 0; i < 3; i++) x[i] /= l;
+    y[0] = z[1] * x[2] - z[2] * x[1]; y[1] = z[2] * x[0] - z[0] * x[2]; y[2] = z[0] * x[1] - z[1] * x[0];
+    float o[16] = {x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+                   -(x[0] * e[0] + x[1] * e[1] + x[2] * e[2]), -(y[0] * e[0] + y[1] * e[1] + y[2] * e[2]), -(z[0] * e[0] + z[1] * e[1] + z[2] * e[2]), 1};
+    memcpy(M(ARG(c, 0)), o, 64); RET(c, ARG(c, 0), 4);
+}
+static void D3DXMatrixPerspectiveOffCenterLH_(CPU *c) {
+    float l = FARG(c, 1), r = FARG(c, 2), b = FARG(c, 3), t = FARG(c, 4), zn = FARG(c, 5), zf = FARG(c, 6);
+    float o[16] = {2 * zn / (r - l), 0, 0, 0, 0, 2 * zn / (t - b), 0, 0,
+                   (l + r) / (l - r), (t + b) / (b - t), zf / (zf - zn), 1, 0, 0, zn * zf / (zn - zf), 0};
+    memcpy(M(ARG(c, 0)), o, 64); RET(c, ARG(c, 0), 7);
+}
+static void D3DXMatrixOrthoOffCenterLH_(CPU *c) {
+    float l = FARG(c, 1), r = FARG(c, 2), b = FARG(c, 3), t = FARG(c, 4), zn = FARG(c, 5), zf = FARG(c, 6);
+    float o[16] = {2 / (r - l), 0, 0, 0, 0, 2 / (t - b), 0, 0, 0, 0, 1 / (zf - zn), 0,
+                   (l + r) / (l - r), (t + b) / (b - t), zn / (zn - zf), 1};
+    memcpy(M(ARG(c, 0)), o, 64); RET(c, ARG(c, 0), 7);
+}
 static void rot(float *o, int axis, float a) {
     float s = sinf(a), k = cosf(a);
     memset(o, 0, 64); o[0] = o[5] = o[10] = o[15] = 1;
@@ -269,4 +293,5 @@ const ShimTable d3dx_shims = { (const Shim[]){
     S(D3DXGetImageInfoFromFileA) S(D3DXCreateTextureFromFileExA) S(D3DXLoadSurfaceFromMemory)
     S(D3DXCreateTextureFromFileInMemory) S(D3DXCreateCubeTextureFromFileInMemory)
     S(D3DXCreateVolumeTextureFromFileInMemory) S(D3DXLoadSurfaceFromSurface) S(D3DXSaveTextureToFileA)
-}, 30 };
+    S(D3DXMatrixLookAtLH) S(D3DXMatrixPerspectiveOffCenterLH) S(D3DXMatrixOrthoOffCenterLH)
+}, 33 };

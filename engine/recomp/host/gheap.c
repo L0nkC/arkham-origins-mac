@@ -55,7 +55,8 @@ static void heap_fault(const char *why,uint32_t q,uint32_t expected,uint32_t act
 static size_t allocation_hash(uint32_t q,size_t cap){return ((uint64_t)(q>>4)*2654435761u)&(cap-1);}
 static void ownership_grow(void){
     size_t cap=ownership_cap?ownership_cap*2:4096;
-    if(cap>1u<<22)heap_fault("ownership-ledger-capacity",0,1u<<22,(uint32_t)cap);
+    if(cap>1u<<24)heap_fault("ownership-ledger-capacity",0,1u<<24,(uint32_t)cap);
+    if(cap>=1u<<20)fprintf(stderr,"[gheap] ownership ledger grows to %zu entries (%llu allocations so far)\n",cap,(unsigned long long)allocation_serial);
     Allocation *next=calloc(cap,sizeof *next);if(!next)heap_fault("ownership-ledger-allocation",0,0,0);
     for(size_t i=0;i<ownership_cap;i++)if(ownership[i].q){size_t at=allocation_hash(ownership[i].q,cap);while(next[at].q)at=(at+1)&(cap-1);next[at]=ownership[i];}
     free(ownership);ownership=next;ownership_cap=cap;

@@ -160,6 +160,26 @@
    "base": "0x00400000",
    "size": "0x2eeb000",
    "relocs_applied": 0
+  },
+  {
+   "name": "GFSDK_SSAO.win32.dll",
+   "source": "GFSDK_SSAO.win32.dll",
+   "sha256": "cc671f27d1297d894c6b73d717c31b2d94e18bd6e68cca8ddcc5d847153e19fe",
+   "rebased_sha256": "3d5973846c3d8ee1e17e88ffba066b47f728eba2cf5e66d8907632d63c89ba11",
+   "preferred_base": "0x10000000",
+   "base": "0x11550000",
+   "size": "0x26000",
+   "relocs_applied": 1156
+  },
+  {
+   "name": "GFSDK_ShadowLib.win32.dll",
+   "source": "GFSDK_ShadowLib.win32.dll",
+   "sha256": "65ea18553f45cf84eeb48d2cc98a9ecc5e02ed6fdba89d8dc59ea68d76895424",
+   "rebased_sha256": "af22cf1b791323710f72ce49c0e1ced99416143ea6b387f66418e7415a0dcd5c",
+   "preferred_base": "0x10000000",
+   "base": "0x11580000",
+   "size": "0x2e1000",
+   "relocs_applied": 1717
   }
  ]
 }

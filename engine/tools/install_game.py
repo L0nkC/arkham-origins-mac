@@ -33,7 +33,7 @@ TRANSLATED_DLLS = ['msvcr100.dll', 'PhysXExtensions.dll', 'ApexFrameworkCHECKED_
                    'APEX_ParticlesCHECKED_x86.dll', 'APEX_ClothingCHECKED_x86.dll', 'APEX_DestructibleCHECKED_x86.dll',
                    'APEX_TurbulenceFSCHECKED_x86.dll', 'PhysXCore.dll', 'APEX_LegacyCHECKED_x86.dll',
                    'APEX_Framework_Legacy_x86.dll', 'PhysXCooking.dll', 'NxCharacter.dll', 'PhysXLoader.dll',
-                   'PhysXDevice.dll']
+                   'PhysXDevice.dll', 'GFSDK_SSAO.win32.dll', 'GFSDK_ShadowLib.win32.dll']
 STEPS = ['Checking this Mac', 'Getting the game files', 'Checking the game files', 'Preparing game libraries',
          'Analysing the game (this is the long part)', 'Analysing the game libraries', 'Translating to native code',
          'Building the app', 'Finishing']

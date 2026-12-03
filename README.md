@@ -2,7 +2,9 @@
 
 Play the PC version of **Batman: Arkham Origins** natively on an Apple Silicon Mac: no Wine,
 CrossOver, Rosetta or virtual machine. The game's x86 code is translated to native ARM64 code
-on your Mac, and its Direct3D 9 graphics run on Metal.
+on your Mac, and its Direct3D 11 graphics run on Metal, including tessellation and NVIDIA's
+HBAO+ ambient occlusion and soft shadows (the game's "DX11 Enhanced" options). The original
+Direct3D 9 renderer from version 1 is still there as an option.
 
 No game files are included. You need your own copy of the game from **GOG**.
 
@@ -27,7 +29,7 @@ No game files are included. You need your own copy of the game from **GOG**.
    "Build tools are ready".
 3. Drag the GOG installer `.exe` (keep its `.bin` files in the same folder) or your game folder
    onto the window.
-4. Wait. Analysing and translating the game takes roughly 45 to 90 minutes. Your Mac stays awake
+4. Wait. Analysing and translating the game takes roughly 50 to 100 minutes. Your Mac stays awake
    while it works.
 5. Click **Play**. You'll find the game in `~/Applications/Batman Arkham Origins` (you can change
    this folder in the installer before you start).
@@ -38,16 +40,24 @@ folder afterwards.
 ## Playing
 
 - **Options window**: it appears when the game starts. You can set the window mode, game resolution,
-  graphics quality, upscaling, anti-aliasing, frame limit, VSync and the Metal performance overlay.
+  graphics quality, renderer, upscaling, anti-aliasing, frame limit, VSync and the Metal performance overlay.
   Choose "Don't show this window again" to skip it; hold ⌥ Option while opening the game to bring it back.
-- **Graphics quality**: the game's own menu stops at Medium on this renderer. Pick Low to Very High in
-  the options window to go beyond it, or "Use in-game settings" to keep what you set in the game's
-  menu. The "DX11 Enhanced" choices (tessellation, HBAO+, PCSS) need DirectX 11 and stay unavailable.
+- **Renderer**: DirectX 11 (the default) has the full graphics: tessellated cape and snow, HBAO+
+  ambient occlusion and soft shadows. DirectX 9 is the renderer from version 1, if you run into
+  a problem with DirectX 11.
+- **Graphics settings**: with DirectX 11, keep "Graphics quality" in the options window on "Use in-game
+  settings" and set everything in the game's own menu. Depth of Field
+  "DX11 Enhanced" isn't supported yet and runs as Normal. With DirectX 9, the game's menu stops at
+  Medium; pick Low to Very High in the options window to go beyond it.
+- **Performance**: for 60 FPS on a recent Mac, choose a game resolution below your display's
+  (for example 2560 × 1440 on a 4K screen) with MetalFX upscaling. Shadows on "DX11 Enhanced"
+  are the most demanding setting; "High" is much lighter.
 - **Controllers**: DualSense, DualShock 4, Xbox and other Made-for-iPhone/Mac controllers work.
   On a DualSense, clicking the touchpad opens the map. On-screen prompts show Xbox buttons, because
   the PC game only has those.
 - **First play session**: shaders are compiled the first time each effect appears, so you may notice
-  brief pop-in. They're cached afterwards (in `~/Library/Caches/ArkhamOrigins`).
+  brief pop-in or stutter. They're cached afterwards (in `~/Library/Caches/ArkhamOrigins`), and
+  later starts prepare them in the background.
 - **Saves and settings**: stored in `~/Library/Application Support/ArkhamOrigins`.
 - **Logs**: in `~/Library/Logs/ArkhamOrigins`.
 
@@ -79,7 +89,8 @@ How it works:
 3. **Analyse**: Ghidra analyses the game and the DLLs and exports their P-code.
 4. **Translate**: the P-code is turned into C (`engine/tools/translate`).
 5. **Compile**: the C is compiled with clang, together with the runtime (`engine/recomp`: Windows API,
-   Direct3D 9 → Metal, audio, input) and the macOS app (`engine/macos`).
+   Direct3D 11 and 9 → Metal, a DXBC → Metal shader translator, audio, input) and the macOS app
+   (`engine/macos`).
 
 ## License
 

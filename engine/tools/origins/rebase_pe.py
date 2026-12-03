@@ -28,6 +28,8 @@ MODULES = [
     ('APEX_ParticlesCHECKED_x86.dll', 'pack'),
     ('APEX_TurbulenceFSCHECKED_x86.dll', 'pack'),
     ('common.dll', 'pack'),            # GOG's Steam API on Galaxy (appended: keeps earlier slots)
+    ('GFSDK_SSAO.win32.dll', 'pack'),      # NVIDIA HBAO+ (DX11 Enhanced ambient occlusion)
+    ('GFSDK_ShadowLib.win32.dll', 'pack'), # NVIDIA ShadowLib (DX11 Enhanced shadows)
     ('BatmanOrigins.exe', 'keep'),
 ]
 
