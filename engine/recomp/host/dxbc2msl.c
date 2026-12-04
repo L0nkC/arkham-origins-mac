@@ -543,10 +543,10 @@ static void alu(Ctx *x, const Ins *I, int rty, const char *stys, const char *fmt
     char lhs[3200]; uint8_t comps[4];
     int n = dst(x, &I->o[0], lhs, sizeof lhs, comps);
     if (!n) return;
-    static char s[3][4096];
+    static _Thread_local char s[3][4096];   // per thread: pipelines translate on several background threads at once
     int ns = (int)strlen(stys);
     for (int i = 0; i < ns && i < 3; i++) src(x, &I->o[1 + i], tyc(stys[i]), comps, n, s[i], sizeof s[i]);
-    static char e[16384];
+    static _Thread_local char e[16384];
     expand(fmt, s, n, e, sizeof e);
     assign(x, lhs, n, rty, e, I->sat);
 }
