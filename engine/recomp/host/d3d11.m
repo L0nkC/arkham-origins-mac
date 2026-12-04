@@ -232,13 +232,14 @@ static void Obj_GetPrivateData(CPU *c) { if (ARG(c, 2)) P32(ARG(c, 2), 0); RET(c
 
 // ---- private data (SetPrivateData / GetPrivateData / SetPrivateDataInterface on any object) ----------------------------
 // hash table: key = object + GUID, value = bytes (UE3 / the NVIDIA libs query this per draw; every resource has entries)
-typedef struct { uint32_t o; uint32_t g[4]; uint32_t n; uint8_t *d; uint8_t used; } PrivEnt;   // used: 0 empty, 1 live, 2 deleted
+typedef struct { uint32_t o; uint32_t g[4]; uint32_t n; uint8_t *d; uint8_t used, iface; } PrivEnt;   // used: 0 empty, 1 live, 2 deleted; iface: d holds an AddRef'd object
 static PrivEnt *priv; static uint32_t cappriv, npriv, usedpriv;
 static pthread_mutex_t priv_lock = PTHREAD_MUTEX_INITIALIZER;
 static inline uint32_t priv_hash(uint32_t o, const uint32_t *g) { return (o * 2654435761u) ^ (g[0] * 40503u) ^ g[1] ^ (g[2] >> 3) ^ (g[3] * 97u); }
-static PrivEnt *priv_find(uint32_t o, uint32_t gaddr) {
+// GUIDs ever used, so a destroyed object's entries can be found without scanning the table
+static uint32_t priv_guids[32][4]; static int npriv_guids;
+static PrivEnt *priv_find_w(uint32_t o, const uint32_t *w) {
     if (!cappriv) return NULL;
-    const uint32_t *w = (const uint32_t *)(void *)(MEM + gaddr);
     uint32_t m = cappriv - 1, i = priv_hash(o, w) & m;
     for (;;) {
         PrivEnt *e = &priv[i];
@@ -247,16 +248,31 @@ static PrivEnt *priv_find(uint32_t o, uint32_t gaddr) {
         i = (i + 1) & m;
     }
 }
+static PrivEnt *priv_find(uint32_t o, uint32_t gaddr) { return priv_find_w(o, (const uint32_t *)(void *)(MEM + gaddr)); }
+// remove an entry; returns the interface it held (to Release once priv_lock is dropped), else 0
+static uint32_t priv_drop(PrivEnt *e) {
+    uint32_t u = e->iface && e->n == 4 ? *(uint32_t *)(void *)e->d : 0;
+    free(e->d); e->d = NULL; e->used = 2; e->iface = 0; npriv--;
+    return u;
+}
 static void priv_insert_raw(PrivEnt *src) {
     uint32_t m = cappriv - 1, i = priv_hash(src->o, src->g) & m;
     while (priv[i].used == 1) i = (i + 1) & m;
     if (!priv[i].used) usedpriv++;
     priv[i] = *src; priv[i].used = 1; npriv++;
 }
-static void priv_set(uint32_t o, uint32_t g, const void *data, uint32_t n) {
+static uint32_t priv_set(uint32_t o, uint32_t g, const void *data, uint32_t n, int iface) {   // returns an interface to Release
     PrivEnt *e = priv_find(o, g);
-    if (!data || !n) { if (e) { free(e->d); e->d = NULL; e->used = 2; npriv--; } return; }
-    if (e) { free(e->d); e->d = malloc(n); memcpy(e->d, data, n); e->n = n; return; }
+    if (!data || !n) return e ? priv_drop(e) : 0;
+    if (e) {
+        uint32_t u = e->iface && e->n == 4 ? *(uint32_t *)(void *)e->d : 0;
+        free(e->d); e->d = malloc(n); memcpy(e->d, data, n); e->n = n; e->iface = (uint8_t)iface; return u;
+    }
+    {
+        const uint32_t *w = (const uint32_t *)(void *)(MEM + g); int k = 0;
+        while (k < npriv_guids && memcmp(priv_guids[k], w, 16)) k++;
+        if (k == npriv_guids && k < 32) memcpy(priv_guids[npriv_guids++], w, 16);
+    }
     if ((usedpriv + 1) * 4 >= cappriv * 3) {
         PrivEnt *old = priv; uint32_t oc = cappriv;
         cappriv = oc ? (npriv * 2 >= oc ? oc * 2 : oc) : 1024;
@@ -264,22 +280,38 @@ static void priv_set(uint32_t o, uint32_t g, const void *data, uint32_t n) {
         for (uint32_t j = 0; j < oc; j++) if (old[j].used == 1) priv_insert_raw(&old[j]);
         free(old);
     }
-    PrivEnt ne = { .o = o, .n = n, .d = malloc(n) };
+    PrivEnt ne = { .o = o, .n = n, .d = malloc(n), .iface = (uint8_t)iface };
     memcpy(ne.g, MEM + g, 16); memcpy(ne.d, data, n);
     priv_insert_raw(&ne);
+    return 0;
+}
+static uint32_t release(uint32_t o);
+// a destroyed object's private data goes with it (its address is reused by later objects)
+static void priv_forget(uint32_t o) {
+    uint32_t drop[32]; int nd = 0;
+    pthread_mutex_lock(&priv_lock);
+    if (npriv) for (int k = 0; k < npriv_guids; k++) {
+        PrivEnt *e = priv_find_w(o, priv_guids[k]);
+        if (e) { uint32_t u = priv_drop(e); if (u) drop[nd++] = u; }
+    }
+    pthread_mutex_unlock(&priv_lock);
+    for (int i = 0; i < nd; i++) release(drop[i]);
 }
 static void Any_SetPrivateData(CPU *c) {            // (guid, size, data)
     uint32_t o = COM_THIS(c), g = ARG(c, 1), n = ARG(c, 2), p = ARG(c, 3);
     pthread_mutex_lock(&priv_lock);
-    if (g) priv_set(o, g, p ? MEM + p : NULL, p ? n : 0);
+    uint32_t old = g ? priv_set(o, g, p ? MEM + p : NULL, p ? n : 0, 0) : 0;
     pthread_mutex_unlock(&priv_lock);
+    release(old);
     RET(c, S_OK, 4);
 }
 static void Any_SetPrivateDataInterface(CPU *c) {   // (guid, IUnknown *)
     uint32_t o = COM_THIS(c), g = ARG(c, 1), u = ARG(c, 2);
+    uint32_t old = 0;
     pthread_mutex_lock(&priv_lock);
-    if (g) { if (u) addref(u); priv_set(o, g, u ? &u : NULL, u ? 4 : 0); }
+    if (g) { if (u) addref(u); old = priv_set(o, g, u ? &u : NULL, u ? 4 : 0, 1); }
     pthread_mutex_unlock(&priv_lock);
+    release(old);
     RET(c, S_OK, 3);
 }
 static void Any_GetPrivateData(CPU *c) {            // (guid, UINT *pSize, data)
@@ -549,19 +581,38 @@ static void Device_CreateGeometryShaderWithStreamOutput(CPU *c) {   // 9 args, p
 // Input layout: [0] element count, [1] host pointer index into layouts; elements copied with semantic names
 typedef struct { char name[32]; uint32_t index, format, slot, offset, step, rate; } LayoutElem;
 typedef struct { LayoutElem e[32]; int n; } Layout;
-static Layout *layouts; static uint32_t nlayouts, caplayouts;
+// Identical element lists share one object (the VS bytecode is only used for validation; the vertex mapping is made
+// against the bound VS at draw time). The game asks for a new layout every time it builds a bound shader state; each
+// used to cost a header and a host Layout that were never freed.
+static Layout *layouts; static uint32_t *layout_obj, *layout_hash, nlayouts, caplayouts, layouts_asked;
 static void Device_CreateInputLayout(CPU *c) {     // (descs, num, bytecode, len, ppLayout)
     uint32_t d = ARG(c, 1), n = ARG(c, 2);
-    uint32_t o = newobj(K_LAYOUT, COM_THIS(c), 4);
-    pthread_mutex_lock(&shader_lock);
-    if (nlayouts == caplayouts) { caplayouts = caplayouts ? caplayouts * 2 : 256; layouts = realloc(layouts, caplayouts * sizeof *layouts); }
-    uint32_t id = nlayouts++; Layout *L = &layouts[id]; memset(L, 0, sizeof *L);
+    Layout nl; memset(&nl, 0, sizeof nl);
     for (uint32_t i = 0; i < n && i < 32; i++) {
-        uint32_t e = d + 28 * i; LayoutElem *x = &L->e[i];
+        uint32_t e = d + 28 * i; LayoutElem *x = &nl.e[i];
         snprintf(x->name, sizeof x->name, "%s", G32(e) ? (char *)MEM + G32(e) : "");
         x->index = G32(e + 4); x->format = G32(e + 8); x->slot = G32(e + 12); x->offset = G32(e + 16); x->step = G32(e + 20); x->rate = G32(e + 24);
     }
-    L->n = (int)(n < 32 ? n : 32);
+    nl.n = (int)(n < 32 ? n : 32);
+    uint32_t h = 2166136261u; const uint8_t *b = (const uint8_t *)&nl;
+    for (size_t i = 0; i < sizeof nl; i++) h = (h ^ b[i]) * 16777619u;
+    pthread_mutex_lock(&shader_lock);
+    layouts_asked++;
+    for (uint32_t i = 0; i < nlayouts; i++)
+        if (layout_hash[i] == h && FG(layout_obj[i], 0) == n && !memcmp(&layouts[i], &nl, sizeof nl)) {
+            uint32_t o = layout_obj[i]; addref(o);
+            pthread_mutex_unlock(&shader_lock);
+            if (ARG(c, 5)) P32(ARG(c, 5), o); else release(o);
+            RET(c, S_OK, 6); return;
+        }
+    uint32_t o = newobj(K_LAYOUT, COM_THIS(c), 4);
+    if (nlayouts == caplayouts) {
+        caplayouts = caplayouts ? caplayouts * 2 : 256;
+        layouts = realloc(layouts, caplayouts * sizeof *layouts);
+        layout_obj = realloc(layout_obj, caplayouts * sizeof *layout_obj); layout_hash = realloc(layout_hash, caplayouts * sizeof *layout_hash);
+    }
+    uint32_t id = nlayouts++; Layout *L = &layouts[id]; *L = nl;
+    layout_obj[id] = o; layout_hash[id] = h; addref(o);     // the table's own reference
     pthread_mutex_unlock(&shader_lock);
     FS(o, 0, n); FS(o, 1, id);
     { static int k; if (k++ < 10) fprintf(stderr, "[d3d11] CreateInputLayout(%u elements, first %s, bytecode %u bytes) -> %#x\n", n, L->n ? L->e[0].name : "-", ARG(c, 4), o); }
@@ -966,6 +1017,47 @@ static void Surface_GetDesc(CPU *c) {                    // DXGI_SURFACE_DESC {W
     P32(p, x.w); P32(p + 4, x.h); P32(p + 8, x.fmt); P32(p + 12, x.samples); P32(p + 16, 0); RET(c, S_OK, 2);
 }
 
+// Destroyed objects' headers are freed GRAVE_DELAY presents later (a draw already encoded may still name the handle).
+// They used to be kept forever: texture streaming creates and drops textures and views all the time, so after about an
+// hour the guest heap's ownership ledger (one entry per block ever carved) overflowed and the game aborted.
+// ~/Library/Logs/ArkhamOrigins/keep-headers (read at launch) restores the old behaviour.
+#define GRAVE_DELAY 4
+static uint32_t *grave; static uint64_t *grave_at; static uint32_t ngrave, capgrave; static uint64_t grave_freed, present_count;
+static pthread_mutex_t grave_mu = PTHREAD_MUTEX_INITIALIZER;
+static int keep_headers(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *home = getenv("HOME"); char fp[1024];
+        snprintf(fp, sizeof fp, "%s/Library/Logs/ArkhamOrigins/keep-headers", home ? home : "/tmp");
+        v = access(fp, F_OK) == 0;
+        if (v) fprintf(stderr, "[d3d11] keep-headers: destroyed objects are never freed\n");
+    }
+    return v;
+}
+static void grave_push(uint32_t o) {
+    if (keep_headers()) return;
+    pthread_mutex_lock(&grave_mu);
+    if (ngrave == capgrave) {
+        capgrave = capgrave ? capgrave * 2 : 1024;
+        grave = realloc(grave, capgrave * sizeof *grave); grave_at = realloc(grave_at, capgrave * sizeof *grave_at);
+    }
+    grave[ngrave] = o; grave_at[ngrave++] = __atomic_load_n(&present_count, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&grave_mu);
+}
+static void grave_sweep(void) {          // at Present
+    uint64_t now = __atomic_add_fetch(&present_count, 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&grave_mu);
+    uint32_t keep = 0;
+    for (uint32_t i = 0; i < ngrave; i++) {
+        uint32_t o = grave[i];
+        if (grave_at[i] + GRAVE_DELAY <= now && G32(o + 4) == 0) { gfree(o); grave_freed++; }   // contents stay until reused
+        else if (grave_at[i] + GRAVE_DELAY <= now) { /* revived (should not happen): keep the header for good */ }
+        else { grave[keep] = o; grave_at[keep++] = grave_at[i]; }
+    }
+    ngrave = keep;
+    pthread_mutex_unlock(&grave_mu);
+}
+
 static void destroy(uint32_t o) {
     uint32_t k = OBJ_KIND(o);
     if (k < K_COUNT) __atomic_fetch_sub(&live[k], 1, __ATOMIC_RELAXED);
@@ -980,7 +1072,13 @@ static void destroy(uint32_t o) {
     default: break;   // singletons and shaders stay (the backend's caches are keyed by them)
     }
     @autoreleasepool { mrelease(o); }
-    // the header itself is kept: a draw already recorded may still name the object (freed with the backend later)
+    priv_forget(o);
+    switch (k) {   // the header is freed a few frames later; device singletons and the backbuffer are never destroyed
+    case K_BUFFER: case K_TEX1D: case K_TEX2D: case K_TEX3D: case K_SRV: case K_RTV: case K_DSV: case K_UAV: case K_SURFACE:
+    case K_SAMPLER: case K_BLEND: case K_DSS: case K_RAST: case K_QUERY: case K_PREDICATE: case K_COUNTER:
+        grave_push(o); break;
+    default: break;
+    }
 }
 
 // ---- swap chain ---------------------------------------------------------------------------------------------------
@@ -1026,6 +1124,7 @@ static void Swap_GetDevice(CPU *c) { addref(g_device); P32(ARG(c, 2), g_device);
 static void Swap_GetFrameStatistics(CPU *c) { RET(c, DXGI_ERROR_UNSUPPORTED, 2); }
 static void Swap_GetLastPresentCount(CPU *c) { P32(ARG(c, 1), (uint32_t)ctx.frames); RET(c, S_OK, 2); }
 
+void gheap_report(void);
 static void Swap_Present(CPU *c) {                // (SyncInterval, Flags)
     ctx.frames++;
     if (ctx.frames == 1) fprintf(stderr, "[checkpoint] first D3D11 Present (%llu draws)\n", (unsigned long long)ctx.frame_draws);
@@ -1037,8 +1136,15 @@ static void Swap_Present(CPU *c) {                // (SyncInterval, Flags)
                 (unsigned long long)ctx.frames, (unsigned long long)ctx.frame_draws, live[K_BUFFER], live[K_TEX2D], live[K_SRV], live[K_RTV],
                 made[K_VS], made[K_PS], made[K_HS], made[K_DS], made[K_GS]);
     }
+    if (ctx.frames % 3000 == 0) {
+        fprintf(stderr, "[d3d11]   created so far: buffers %u tex2d %u srv %u rtv %u dsv %u samplers %u states %u/%u/%u queries %u layouts %u (%u distinct); headers freed %llu, waiting %u\n",
+                made[K_BUFFER], made[K_TEX2D], made[K_SRV], made[K_RTV], made[K_DSV], made[K_SAMPLER], made[K_BLEND], made[K_DSS], made[K_RAST],
+                made[K_QUERY], layouts_asked, made[K_LAYOUT], (unsigned long long)grave_freed, ngrave);
+        gheap_report();
+    }
     ctx.frame_draws = 0;
     mpresent(g_backbuffer);
+    grave_sweep();
     if (0) {   // (pre-Metal pacing, kept for reference)
         static double next; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         double now = ts.tv_sec + ts.tv_nsec * 1e-9, period = 1.0 / (ao_display_refresh() > 0 ? ao_display_refresh() : 60);
