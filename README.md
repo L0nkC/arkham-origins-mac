@@ -8,6 +8,24 @@ Direct3D 9 renderer from version 1 is still there as an option.
 
 No game files are included. You need your own copy of the game from **GOG**.
 
+> [!WARNING]
+> **This port is experimental.** It is a hobby project and not every part of the game has been
+> tested. Expect occasional graphics glitches or crashes, and please
+> [report problems](https://github.com/L0nkC/arkham-origins-mac/issues) with the log file (see
+> [Troubleshooting](#troubleshooting)).
+>
+> **Performance varies a lot between Mac models.** The game leans heavily on single-core CPU
+> speed, so chip generation matters more than GPU core count: a newer base chip can run it
+> faster than an older Pro or Max. Tune the settings for your Mac (see [Playing](#playing)).
+
+### Reference: Apple M5
+
+[![Arkham Origins on an M5 MacBook Air: 2560 × 1440 upscaled to 4K with MetalFX, max settings, about 60 FPS](docs/m5-reference.jpg)](https://github.com/L0nkC/arkham-origins-mac/releases/download/v2.0.2/Arkham-Origins-M5-1440p-MetalFX-4K.mp4)
+
+M5 MacBook Air, game at 2560 × 1440 with max settings, upscaled to 4K with MetalFX: about
+60 FPS. The overlay is Apple's Metal Performance HUD. Click the picture for the 90-second video
+(4K, 150 MB). Slower chips will need lower settings.
+
 ## What you need
 
 - A Mac with Apple Silicon (M1 or newer), macOS 14 Sonoma or newer, 8 GB of memory or more
