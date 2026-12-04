@@ -164,11 +164,11 @@ static int trace_files(void) { static int t = -1; if (t < 0) t = getenv("AO_TRAC
 // CloseHandle drops the slot's reference; the descriptor is closed when the last one goes,
 // so a read racing a close on another thread finishes on its own file instead of on
 // whatever file reuses the fd number.
-typedef struct { int fd; int refs; char *winpath; } FileObj;   // winpath: normalized, for GetFinalPathNameByHandle
+typedef struct { int fd; int refs; char *winpath, *hostpath; } FileObj;   // winpath: normalized, for GetFinalPathNameByHandle
 static int files_open;                             // descriptors held by file objects (for the failure log)
 static void file_ref(void *obj) { __atomic_fetch_add(&((FileObj *)obj)->refs, 1, __ATOMIC_RELAXED); }
 static void file_put(FileObj *f) {
-    if (f && __atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0) { close(f->fd); free(f->winpath); free(f); __atomic_fetch_sub(&files_open, 1, __ATOMIC_RELAXED); }
+    if (f && __atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) == 0) { close(f->fd); free(f->winpath); free(f->hostpath); free(f); __atomic_fetch_sub(&files_open, 1, __ATOMIC_RELAXED); }
 }
 void file_close_obj(void *obj) { file_put(obj); }
 
@@ -203,6 +203,7 @@ static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
     if (!f) { close(fd); SETERR(8); return 0xFFFFFFFFu; }
     f->fd = fd; f->refs = 1;
     { char norm[1024]; win_normalize(winpath, norm, sizeof norm); f->winpath = strdup(norm); }
+    f->hostpath = strdup(path);
     __atomic_fetch_add(&files_open, 1, __ATOMIC_RELAXED);
     uint32_t h = handle_new(H_FILE, f);
     if (!h) { close(fd); free(f); __atomic_fetch_sub(&files_open, 1, __ATOMIC_RELAXED); SETERR(4); return 0xFFFFFFFFu; }
@@ -274,6 +275,33 @@ SHIM(GetFileInformationByHandle) {
     P32(out + 40, (uint32_t)st.st_nlink);
     P32(out + 44, (uint32_t)(st.st_ino >> 32)); P32(out + 48, (uint32_t)st.st_ino);
     RET(c, 1, 2);
+}
+// SetFileInformationByHandle: the C++ runtime's std::filesystem::remove (used by common.dll to delete saves) marks the
+// file for deletion this way and throws filesystem_error if it fails. macOS can unlink an open file, so do it now.
+SHIM(SetFileInformationByHandle) {   // (hFile, FileInformationClass, lpFileInformation, dwBufferSize)
+    FileObj *f = fobj(ARG(c, 0)); uint32_t cls = ARG(c, 1), info = ARG(c, 2), size = ARG(c, 3);
+    if (!f) { SETERR(6); RET(c, 0, 4); return; }
+    const char *path = f->hostpath ? f->hostpath : "";
+    int ok = 0, err = 87;                                  // ERROR_INVALID_PARAMETER: callers fall back to older classes
+    if ((cls == 4 && size >= 1) || (cls == 21 && size >= 4)) {   // FileDispositionInfo{BOOLEAN} / FileDispositionInfoEx{ULONG flags}
+        int del = cls == 4 ? MEM[info] != 0 : (G32(info) & 1) != 0;
+        if (!del) ok = 1;
+        else { struct stat st; int dir = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+               ok = (dir ? rmdir(path) : unlink(path)) == 0 || errno == ENOENT;
+               if (!ok) err = errno == ENOTEMPTY ? 145 : (errno == EACCES || errno == EPERM) ? 5 : 2; }
+    } else if (cls == 3 && size >= 12) {                   // FileRenameInfo{BOOLEAN Replace; HANDLE Root; DWORD Len; WCHAR Name[]}
+        uint32_t len = G32(info + 8) / 2; char w[1024], to[1024]; uint32_t i = 0;
+        for (; i < len && i < sizeof w - 1; i++) w[i] = (char)MEM[info + 12 + 2 * i];   // ASCII paths (saves)
+        w[i] = 0; host_path(w, to, sizeof to);
+        struct stat st;
+        if (!MEM[info] && stat(to, &st) == 0) err = 183;   // ERROR_ALREADY_EXISTS
+        else if (rename(path, to) == 0) { ok = 1; char norm[1024]; win_normalize(w, norm, sizeof norm); free(f->winpath); f->winpath = strdup(norm); free(f->hostpath); f->hostpath = strdup(to); }
+        else err = 5;
+    } else if (cls == 0) ok = 1;                           // FileBasicInfo (times/attributes): accepted, not applied
+    if (trace_files() || !ok) fprintf(stderr, "[file] SetFileInformationByHandle(%s, class %u) -> %d\n", f->winpath, cls, ok);
+    file_put(f);
+    if (!ok) SETERR(err);
+    RET(c, ok, 4);
 }
 SHIM(GetFileSize) {
     FileObj *f = fobj(ARG(c, 0)); struct stat st;
@@ -662,6 +690,6 @@ SHIM_TABLE(file_shims,
     E(CompareFileTime) E(FindFirstFileA) E(FindFirstFileExW) E(FindNextFileA) E(FindNextFileW) E(FindClose)
     E(GetPrivateProfileStringA) E(GetPrivateProfileIntA) E(WritePrivateProfileStringA)
     E(DuplicateHandle) E(GetLogicalDriveStringsA)
-    E(DeleteFileW) E(MoveFileW) E(CopyFileW) E(CreateDirectoryW) E(RemoveDirectoryA) E(RemoveDirectoryW)
+    E(DeleteFileW) E(SetFileInformationByHandle) E(MoveFileW) E(CopyFileW) E(CreateDirectoryW) E(RemoveDirectoryA) E(RemoveDirectoryW)
     E(SetFileAttributesA) E(SetFileAttributesW) E(FindFirstFileW) E(FindFirstFileExA)
     )
