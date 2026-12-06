@@ -895,8 +895,29 @@ static NSString *exeHash(NSURL *url) {
         }
     }
     if (controller.light) controller.light.color = [[GCColor alloc] initWithRed:0.05f green:0.25f blue:0.85f];
-    fprintf(stderr, "[pad] connected: %s (%s)\n", controller.vendorName.UTF8String ?: "controller",
-            controller.productCategory.UTF8String ?: "?");
+    fprintf(stderr, "[pad] connected: %s (%s)%s\n", controller.vendorName.UTF8String ?: "controller",
+            controller.productCategory.UTF8String ?: "?",
+            is_nintendo_pad(controller) ? (nintendo_swap_enabled() ? ", Nintendo layout: A/B and X/Y swapped to Xbox positions"
+                                                                   : ", Nintendo layout kept by label (nintendo-by-label file)") : "");
+}
+
+// Nintendo pads (Switch Pro Controller, Joy-Con pair, Nintendo Switch Online pads) print the face-button letters in
+// other places than Xbox: A right, B bottom, X top, Y left. macOS reports them by letter, so the game (which expects
+// the Xbox layout by position) would get e.g. counter from the left button. Swap A<->B and X<->Y so the buttons act by
+// position like on every other controller. File ~/Library/Logs/<GAME_DIR>/nintendo-by-label (read at launch) turns this off.
+static BOOL is_nintendo_pad(GCController *controller) {
+    NSString *s = [NSString stringWithFormat:@"%@ %@", controller.vendorName ?: @"", controller.productCategory ?: @""];
+    for (NSString *k in @[@"Switch", @"Joy-Con", @"Nintendo", @"Pro Controller", @"NES", @"N64"])
+        if ([s rangeOfString:k options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+static BOOL nintendo_swap_enabled(void) {
+    static int v = -1;
+    if (v < 0) {
+        NSString *f = [NSString stringWithFormat:@"%@/Library/Logs/%@/nintendo-by-label", NSHomeDirectory(), GAME_DIR];
+        v = ![NSFileManager.defaultManager fileExistsAtPath:f];
+    }
+    return v;
 }
 
 - (void)pollControllers {
@@ -934,10 +955,11 @@ static NSString *exeHash(NSURL *url) {
         if (pad.rightThumbstickButton.isPressed) state.buttons |= 0x0080;
         if (pad.leftShoulder.isPressed) state.buttons |= 0x0100;
         if (pad.rightShoulder.isPressed) state.buttons |= 0x0200;
-        if (pad.buttonA.isPressed) state.buttons |= 0x1000;
-        if (pad.buttonB.isPressed) state.buttons |= 0x2000;
-        if (pad.buttonX.isPressed) state.buttons |= 0x4000;
-        if (pad.buttonY.isPressed) state.buttons |= 0x8000;
+        BOOL swap = is_nintendo_pad(activeController) && nintendo_swap_enabled();
+        if (pad.buttonA.isPressed) state.buttons |= swap ? 0x2000 : 0x1000;   // Nintendo A is on the right = Xbox B
+        if (pad.buttonB.isPressed) state.buttons |= swap ? 0x1000 : 0x2000;
+        if (pad.buttonX.isPressed) state.buttons |= swap ? 0x8000 : 0x4000;   // Nintendo X is on top = Xbox Y
+        if (pad.buttonY.isPressed) state.buttons |= swap ? 0x4000 : 0x8000;
     }
     // Controller in use: hide the Mac pointer until the mouse moves again. Without this it stays over the
     // game, since only mouse movement or a click inside the window captures (and hides) it.

@@ -807,7 +807,7 @@ void host_path(const char *win, char *out, size_t n);
 // Sets the given keys in the [SystemSettings] section of a UE3 ini; adds the section (or a missing key)
 // when `add` is set. Returns 1 if the file changed.
 typedef struct { const char *key; char val[32]; } IniKV;
-static int ini_system_settings(const char *win, const IniKV *kv, int nk, int add) {
+static int ini_section_set(const char *win, const char *sec, const IniKV *kv, int nk, int add) {
     char path[1024]; host_path(win, path, sizeof path);
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -823,7 +823,7 @@ static int ini_system_settings(const char *win, const IniKV *kv, int nk, int add
         if ((header || !len) && in_sec && add)                 // leaving the section: add missing keys
             for (int k = 0; k < nk; k++) if (!have[k]) { o += (size_t)sprintf(out + o, "%s=%s%s", kv[k].key, kv[k].val, eol); have[k] = 1; changed = 1; }
         if (!len) break;
-        if (header) { in_sec = !strncmp(l, "[SystemSettings]", 16); seen_sec |= in_sec; }
+        if (header) { in_sec = !strncmp(l, sec, strlen(sec)); seen_sec |= in_sec; }
         int done = 0;
         if (in_sec)
             for (int k = 0; k < nk; k++) {
@@ -839,13 +839,56 @@ static int ini_system_settings(const char *win, const IniKV *kv, int nk, int add
         l += len;
     }
     if (!seen_sec && add) {
-        o += (size_t)sprintf(out + o, "%s[SystemSettings]%s", eol, eol);
+        o += (size_t)sprintf(out + o, "%s%s%s", eol, sec, eol);
         for (int k = 0; k < nk; k++) o += (size_t)sprintf(out + o, "%s=%s%s", kv[k].key, kv[k].val, eol);
         changed = 1;
     }
     if (changed && (f = fopen(path, "wb"))) { fwrite(out, 1, o, f); fclose(f); }
     free(in); free(out);
     return changed;
+}
+static int ini_system_settings(const char *win, const IniKV *kv, int nk, int add) { return ini_section_set(win, "[SystemSettings]", kv, nk, add); }
+
+// ---- game language ------------------------------------------------------------------------------------------
+// UE3 takes the menu text language from [Engine.Engine] Language= (int, deu, fra, ...), but the game asks the store
+// layer (Steam API -> GOG Galaxy) for subtitles and speech, and Windows for the user language. Both used to say
+// English, so a translated ini gave translated menus with English subtitles. All three now follow one setting:
+// ORIGINS_LANGUAGE (launcher option; also written to the ini) or else the Language= line in UserEngine.ini.
+typedef struct { const char *code, *steam; uint32_t langid; } GameLang;
+static const GameLang game_langs[] = {
+    {"int", "english", 0x409}, {"deu", "german", 0x407}, {"fra", "french", 0x40c}, {"ita", "italian", 0x410},
+    {"esn", "spanish", 0xc0a}, {"esm", "spanish", 0x80a}, {"pol", "polish", 0x415}, {"por", "brazilian", 0x416},
+    {"rus", "russian", 0x419}, {"kor", "koreana", 0x412}, {"jpn", "japanese", 0x411}};
+static const GameLang *game_lang(void) {
+    static const GameLang *g;
+    if (g) return g;
+    char code[16] = "", path[1024], line[512];
+    const char *e = getenv("ORIGINS_LANGUAGE");
+    if (e && *e) snprintf(code, sizeof code, "%s", e);
+    else {
+        host_path("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\UserEngine.ini", path, sizeof path);
+        FILE *f = fopen(path, "rb"); int in_engine = 0;
+        while (f && fgets(line, sizeof line, f)) {
+            if (line[0] == '[') in_engine = !strncasecmp(line, "[Engine.Engine]", 15);
+            else if (in_engine && !strncasecmp(line, "Language=", 9)) { sscanf(line + 9, "%15[A-Za-z]", code); break; }
+        }
+        if (f) fclose(f);
+    }
+    const GameLang *r = &game_langs[0];
+    for (size_t i = 0; i < sizeof game_langs / sizeof *game_langs; i++) if (!strcasecmp(code, game_langs[i].code)) r = &game_langs[i];
+    fprintf(stderr, "[origins] language %s (%s, LANGID %#x) from %s\n", r->code, r->steam, r->langid,
+            e && *e ? "the launcher" : code[0] ? "UserEngine.ini" : "default");
+    g = r;
+    return g;
+}
+const char *origins_language_steam(void) { return game_lang()->steam; }
+uint32_t origins_language_id(void) { return game_lang()->langid; }
+// Diagnostics: the language the engine settled on (GOG build 37592: global FString at 0x18b28e0, set from
+// SteamApps()->GetCurrentGameLanguage() with [Engine.Engine] Language / GetUserDefaultLangID as fallbacks).
+void origins_report_language(void) {
+    uint32_t p = G32(0x18b28e0), n = G32(0x18b28e4); char a[16] = "";
+    for (uint32_t i = 0; p && i < n && i < sizeof a - 1; i++) { uint16_t ch; memcpy(&ch, MEM + p + 2 * i, 2); a[i] = ch && ch < 128 ? (char)ch : 0; if (!ch) break; }
+    fprintf(stderr, "[origins] engine language: '%s' (wanted %s)\n", a, game_lang()->code);
 }
 
 // Graphics presets (ORIGINS_QUALITY = low | medium | high | ultra, set by the launcher; unset = keep the
@@ -928,6 +971,10 @@ void origins_apply_settings(void) {
     }
     // The launcher's job: UserEngine.ini [SystemSettings] overrides BmEngine.ini, which UE3 regenerates.
     int u = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\UserEngine.ini", kv, nk, 1);
+    { const char *lang = getenv("ORIGINS_LANGUAGE");     // launcher's Language option: menus read it from the ini
+      if (lang && *lang) { IniKV lk = {"Language", ""}; snprintf(lk.val, sizeof lk.val, "%s", game_lang()->code);
+          ini_section_set("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\UserEngine.ini", "[Engine.Engine]", &lk, 1, 1);
+          ini_section_set("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\BmEngine.ini", "[Engine.Engine]", &lk, 1, 0); } }
     int b = ini_system_settings("C:\\Games\\ArkhamOrigins\\BMGame\\Config\\BmEngine.ini", kv, nk, 0);
     fprintf(stderr, "[origins] SystemSettings: %ux%u windowed, quality %s, renderer %s%s%s\n", w, h, qv ? q : "from game menu",
             d3d11_enabled() ? "D3D11" : "D3D9",

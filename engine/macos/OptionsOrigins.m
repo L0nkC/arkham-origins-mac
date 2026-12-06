@@ -23,7 +23,12 @@ typedef struct {
     int renderer;                // 11 = DirectX 11 (Metal), 9 = DirectX 9 (the v1.x renderer)
     BOOL metalHUD;
     BOOL skipLauncher;
+    int language;                // index into kLangCodes; 0 = keep the game's own setting (UserEngine.ini)
 } OriginsOptions;
+
+// Languages the game ships text for (BMGame/Localization); dubbed speech exists for deu/fra/ita/esn/esm/por.
+static const char *const kLangCodes[] = {NULL, "int", "deu", "fra", "ita", "esn", "esm", "pol", "por", "rus", "kor"};
+#define NLANG (int)(sizeof kLangCodes / sizeof *kLangCodes)
 
 static int intPref(NSString *k, int def) { id o = [NSUserDefaults.standardUserDefaults objectForKey:prefKey(k)]; return o ? [o intValue] : def; }
 
@@ -44,6 +49,8 @@ static OriginsOptions loadOptions(void) {
     o.renderer = intPref(@"Renderer", 11) == 9 ? 9 : 11;
     o.metalHUD = intPref(@"MetalHUD", 0) != 0;
     o.skipLauncher = intPref(@"SkipLauncher", 0) != 0;
+    o.language = intPref(@"Language", 0);
+    if (o.language < 0 || o.language >= NLANG) o.language = 0;
     return o;
 }
 
@@ -60,6 +67,7 @@ static void saveOptions(OriginsOptions o) {
     [ud setInteger:o.renderer forKey:prefKey(@"Renderer")];
     [ud setBool:o.metalHUD forKey:prefKey(@"MetalHUD")];
     [ud setBool:o.skipLauncher forKey:prefKey(@"SkipLauncher")];
+    [ud setInteger:o.language forKey:prefKey(@"Language")];
     [ud synchronize];
 }
 
@@ -73,7 +81,7 @@ static AOLaunchSettings launchSettings(OriginsOptions o) {
 @property (nonatomic) unsigned nativeW, nativeH, fullPanelH;
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, copy) void (^onPlay)(AOLaunchSettings);
-@property (nonatomic, strong) NSPopUpButton *rendererPopup, *displayPopup, *resPopup, *qualityPopup, *upscalerPopup, *aaPopup, *fpsPopup;
+@property (nonatomic, strong) NSPopUpButton *rendererPopup, *displayPopup, *resPopup, *qualityPopup, *upscalerPopup, *aaPopup, *fpsPopup, *langPopup;
 @property (nonatomic) OriginsOptions chosen;
 @property (nonatomic) BOOL hasChosen;
 @property (nonatomic, strong) NSButton *vsyncCheck, *hudCheck, *skipCheck;
@@ -169,6 +177,12 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     self.aaPopup = popup(@[@"Off (use the game's own)", @"SMAA", @"FXAA"], @[@0, @1, @2], o.antiAliasing, nil, NULL);
     self.fpsPopup = popup(@[@"60 FPS (recommended)", @"30 FPS", @"90 FPS", @"120 FPS", @"Unlocked (no VSync)"], @[@60, @30, @90, @120, @0],
                           o.maxFps, self, @selector(fpsChanged:));
+    self.langPopup = popup(@[@"Use game setting", @"English", @"Deutsch", @"Français", @"Italiano", @"Español (España)",
+                             @"Español (Latinoamérica)", @"Polski", @"Português (Brasil)", @"Русский", @"한국어"],
+                           @[@0, @1, @2, @3, @4, @5, @6, @7, @8, @9, @10], o.language, nil, NULL);
+    NSTextField *langHint = [NSTextField labelWithString:@"Menus and subtitles; voices too where the game has a dub."];
+    langHint.textColor = NSColor.secondaryLabelColor;
+    langHint.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     self.vsyncCheck = [NSButton checkboxWithTitle:@"VSync" target:nil action:NULL];
     self.vsyncCheck.state = o.vsync ? NSControlStateValueOn : NSControlStateValueOff;
     [self fpsChanged:nil];
@@ -190,12 +204,15 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
         @[label(@"Frame limit:"), self.fpsPopup],
         @[[NSGridCell emptyContentView], self.vsyncCheck],
         @[[NSGridCell emptyContentView], self.hudCheck],
+        @[label(@"Language:"), self.langPopup],
+        @[[NSGridCell emptyContentView], langHint],
     ]];
     grid.rowSpacing = 10; grid.columnSpacing = 10;
     [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
     [grid rowAtIndex:2].topPadding = -6;
     [grid rowAtIndex:4].topPadding = -6;
     [grid rowAtIndex:6].topPadding = -6;
+    [grid rowAtIndex:grid.numberOfRows - 1].topPadding = -6;
 
     NSButton *quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitClicked:)];
     quit.keyEquivalent = @"\033";
@@ -210,7 +227,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     root.edgeInsets = NSEdgeInsetsMake(24, 24, 20, 24);
     [buttons.widthAnchor constraintEqualToAnchor:grid.widthAnchor].active = YES;
 
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 470)
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 520)
                                               styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                                 backing:NSBackingStoreBuffered defer:NO];
     self.window.title = GAME_TITLE;
@@ -236,6 +253,7 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     o.upscaler = (int)self.upscalerPopup.selectedItem.tag;
     o.antiAliasing = (int)self.aaPopup.selectedItem.tag;
     o.maxFps = (int)self.fpsPopup.selectedItem.tag;
+    o.language = (int)self.langPopup.selectedItem.tag;
     o.vsync = self.vsyncCheck.state == NSControlStateValueOn;
     o.renderer = (int)self.rendererPopup.selectedItem.tag;
     o.metalHUD = self.hudCheck.state == NSControlStateValueOn;
@@ -259,6 +277,10 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
         static const char *names[] = {NULL, "low", "medium", "high", "ultra"};
         OriginsOptions o = self.hasChosen ? self.chosen : loadOptions();
         if (names[o.quality]) setenv("ORIGINS_QUALITY", names[o.quality], 1);
+    }
+    if (!getenv("ORIGINS_LANGUAGE")) {     // unset = the game's own Language= in UserEngine.ini
+        OriginsOptions o = self.hasChosen ? self.chosen : loadOptions();
+        if (kLangCodes[o.language]) setenv("ORIGINS_LANGUAGE", kLangCodes[o.language], 1);
     }
     fprintf(stderr, "[launcher] game resolution %s, quality %s\n", getenv("ORIGINS_RES"),
             getenv("ORIGINS_QUALITY") ? getenv("ORIGINS_QUALITY") : "in-game");

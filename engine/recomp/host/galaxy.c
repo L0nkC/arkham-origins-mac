@@ -120,7 +120,12 @@ SHIM(friends_GetPersonaName) {
 // The GOG offline installer ships the complete game including its DLC packages.
 SHIM(apps_IsDlcInstalled) { fprintf(stderr, "[galaxy] IsDlcInstalled(%u) -> true\n", ARG(c, 0)); RET(c, 1, 2); }
 static uint32_t language;
-SHIM(apps_GetCurrentGameLanguage) { if (!language) language = guest_str("english"); RET(c, language, 2); }
+const char *origins_language_steam(void) __attribute__((weak));   // shims_origins.c: the game's language setting
+SHIM(apps_GetCurrentGameLanguage) {
+    if (!language) language = guest_str(origins_language_steam ? origins_language_steam() : "english");
+    { static int n; if (n++ < 4) fprintf(stderr, "[galaxy] GetCurrentGameLanguage -> %s\n", (char *)MEM + language); }
+    RET(c, language, 2);
+}
 // IStats (StatsFacade)
 // slot 1 = RequestUserStatsAndAchievements(GalaxyID userID, IUserStatsAndAchievementsRetrieveListener *), 12 bytes
 SHIM(stats_Request) {

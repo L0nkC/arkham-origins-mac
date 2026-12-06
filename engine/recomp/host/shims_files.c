@@ -495,11 +495,24 @@ SHIM(CompareFileTime) {
 
 // ---- FindFirstFile / FindNextFile ------------------------------------------------------------
 typedef struct { DIR *d; char dir[1024]; char pat[256]; } FindObj;
+// Windows wildcard rules, not fnmatch's: "*.*" matches every name (UE3 lists the Localization folders INT, DEU, RUS
+// with it; fnmatch required a dot, so only the built-in INT was known and every other language fell back to English),
+// and a trailing ".*" also matches names without an extension.
+static int win_match(const char *pat, const char *name) {
+    if (!strcmp(pat, "*.*") || !strcmp(pat, "*")) return 1;
+    if (!fnmatch(pat, name, FNM_CASEFOLD)) return 1;
+    size_t n = strlen(pat);
+    if (n > 2 && !strcmp(pat + n - 2, ".*") && !strchr(name, '.')) {
+        char p[256]; snprintf(p, sizeof p, "%.*s", (int)(n - 2), pat);
+        return !fnmatch(p, name, FNM_CASEFOLD);
+    }
+    return 0;
+}
 static int find_fill_common(FindObj *f, uint32_t out, int wide) {
     struct dirent *e;
     while ((e = readdir(f->d))) {
         if (e->d_name[0] == '.' && e->d_name[1] == '_') continue;     // exFAT AppleDouble junk
-        if (fnmatch(f->pat, e->d_name, FNM_CASEFOLD)) continue;
+        if (!win_match(f->pat, e->d_name)) continue;
         char full[1400]; snprintf(full, sizeof full, "%s/%s", f->dir, e->d_name);
         struct stat st; if (stat(full, &st)) continue;
         memset(MEM + out, 0, wide ? 592 : 320);

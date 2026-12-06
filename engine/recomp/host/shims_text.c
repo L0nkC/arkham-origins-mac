@@ -105,8 +105,14 @@ SHIM(GetStringTypeW) {
     for (int32_t i = 0; i < n; i++) { uint16_t ch; memcpy(&ch, MEM + src + 2 * i, 2); uint16_t t = ch < 128 ? ctype1(ch) : 0x100; memcpy(MEM + out + 2 * i, &t, 2); }
     RET(c, 1, 4);
 }
-SHIM(GetUserDefaultLCID) { RET(c, 0x409, 0); }
-SHIM(GetUserDefaultLangID) { RET(c, 0x409, 0); }
+uint32_t origins_language_id(void) __attribute__((weak));        // shims_origins.c: the game's language setting
+static uint32_t user_langid(void) {
+    uint32_t id = origins_language_id ? origins_language_id() : 0x409;
+    static int n; if (n++ < 4) fprintf(stderr, "[locale] GetUserDefaultLangID/LCID -> %#x\n", id);
+    return id;
+}
+SHIM(GetUserDefaultLCID) { RET(c, user_langid(), 0); }
+SHIM(GetUserDefaultLangID) { RET(c, user_langid(), 0); }
 SHIM(IsValidLocale) { RET(c, 1, 2); }
 SHIM(EnumSystemLocalesA) { RET(c, 1, 2); }
 SHIM(EnumSystemLocalesW) { RET(c, 1, 2); }

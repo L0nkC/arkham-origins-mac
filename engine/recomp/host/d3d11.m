@@ -1128,6 +1128,7 @@ void gheap_report(void);
 static void Swap_Present(CPU *c) {                // (SyncInterval, Flags)
     ctx.frames++;
     if (ctx.frames == 1) fprintf(stderr, "[checkpoint] first D3D11 Present (%llu draws)\n", (unsigned long long)ctx.frame_draws);
+    { extern void origins_report_language(void) __attribute__((weak)); if ((ctx.frames == 300 || ctx.frames == 3000) && origins_report_language) origins_report_language(); }
     if (ctx.frames == 1 || ctx.frames == 300 || ctx.frames == 1200 || ctx.frames == 1500 || ctx.frames % 3000 == 0) {
         char w[48]; snprintf(w, sizeof w, "up to frame %llu", (unsigned long long)ctx.frames); dump_calls(w);
     }
