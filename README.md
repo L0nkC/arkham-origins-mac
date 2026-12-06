@@ -58,7 +58,8 @@ folder afterwards.
 ## Playing
 
 - **Options window**: it appears when the game starts. You can set the window mode, game resolution,
-  graphics quality, renderer, upscaling, anti-aliasing, frame limit, VSync and the Metal performance overlay.
+  graphics quality, renderer, upscaling, anti-aliasing, frame limit, VSync, the Metal performance overlay
+  and the language.
   Choose "Don't show this window again" to skip it; hold ⌥ Option while opening the game to bring it back.
 - **Renderer**: DirectX 11 (the default) has the full graphics: tessellated cape and snow, HBAO+
   ambient occlusion and soft shadows. DirectX 9 is the renderer from version 1, if you run into
@@ -72,7 +73,11 @@ folder afterwards.
   are the most demanding setting; "High" is much lighter.
 - **Controllers**: DualSense, DualShock 4, Xbox and other Made-for-iPhone/Mac controllers work.
   On a DualSense, clicking the touchpad opens the map. On-screen prompts show Xbox buttons, because
-  the PC game only has those.
+  the PC game only has those. On a Nintendo Switch Pro Controller the buttons work by position, as on
+  an Xbox pad (the button in the Xbox Y spot, labelled X on the Switch pad, does what the game shows as Y).
+- **Language**: pick it in the options window. Menus and subtitles are available in English, German,
+  French, Italian, Spanish (Spain and Latin America), Polish, Brazilian Portuguese, Russian and Korean.
+  German, French, Italian, both Spanish versions and Brazilian Portuguese also have dubbed voices.
 - **First play session**: shaders are compiled the first time each effect appears, so you may notice
   brief pop-in or stutter. They're cached afterwards (in `~/Library/Caches/ArkhamOrigins`), and
   later starts prepare them in the background.
