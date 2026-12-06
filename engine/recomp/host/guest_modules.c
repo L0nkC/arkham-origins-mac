@@ -91,7 +91,12 @@ static int map_module(int i) {
     if (dir) snprintf(path, sizeof path, "%s/%s", dir, g->file);
     else snprintf(path, sizeof path, "%s/recomp/%s", exe_dir ? exe_dir : ".", g->file);
     FILE *f = fopen(path, "rb");
-    if (!f) { fprintf(stderr, "[modules] %s: cannot open %s\n", g->file, path); return 0; }
+    if (!f) {
+        static int steam_noted;                    // a Steam install has no common.dll: steam_origins.c serves the Steam API
+        if (strcasecmp(g->file, "common.dll")) fprintf(stderr, "[modules] %s: cannot open %s\n", g->file, path);
+        else if (!steam_noted++) fprintf(stderr, "[modules] common.dll not present (Steam version): host Steam API used\n");
+        return 0;
+    }
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     uint8_t *d = malloc((size_t)n);
     if (fread(d, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(d); return 0; }
