@@ -281,6 +281,23 @@ static NSTextField *label(NSString *s) { NSTextField *l = [NSTextField labelWith
     if (!getenv("ORIGINS_LANGUAGE")) {     // unset = the game's own Language= in UserEngine.ini
         OriginsOptions o = self.hasChosen ? self.chosen : loadOptions();
         if (kLangCodes[o.language]) setenv("ORIGINS_LANGUAGE", kLangCodes[o.language], 1);
+        // Steam installs only the voices of the language chosen in Steam; the game then plays in English (shims_origins.c)
+        static const char *const dubs[][2] = {{"deu", "German"}, {"fra", "French(France)"}, {"ita", "Italian"}, {"esn", "Spanish(Spain)"},
+                                              {"esm", "Spanish(Mexico)"}, {"por", "Portuguese(Brazil)"}};
+        const char *code = kLangCodes[o.language];
+        for (size_t i = 0; code && root && i < sizeof dubs / sizeof *dubs; i++) {
+            if (strcmp(code, dubs[i][0])) continue;
+            NSURL *dir = [root URLByAppendingPathComponent:[NSString stringWithFormat:@"BMGame/CookedPCConsole/%s", dubs[i][1]] isDirectory:YES];
+            BOOL isDir = NO;
+            if (![NSFileManager.defaultManager fileExistsAtPath:dir.path isDirectory:&isDir] || !isDir) {
+                NSAlert *a = [NSAlert new];
+                a.messageText = @"The voices for this language are not installed";
+                a.informativeText = [NSString stringWithFormat:@"This copy of the game has no %s speech, so it will run in English. "
+                                     "The Steam version downloads only the language chosen in Steam: set the game's language in Steam, "
+                                     "let it download, then run the installer again.", dubs[i][1]];
+                [a runModal];
+            }
+        }
     }
     fprintf(stderr, "[launcher] game resolution %s, quality %s\n", getenv("ORIGINS_RES"),
             getenv("ORIGINS_QUALITY") ? getenv("ORIGINS_QUALITY") : "in-game");

@@ -1,4 +1,4 @@
-// Arkham Origins Installer: drop your GOG copy of Batman: Arkham Origins on the window and it builds a native
+// Arkham Origins Installer: drop your GOG or Steam copy of Batman: Arkham Origins on the window and it builds a native
 // Apple Silicon app from it (engine/tools/install_game.py does the work; this is the window around it).
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -80,7 +80,7 @@ static NSString *ToolPath(void) {
     if (!self.enabled) return;
     NSOpenPanel *op = [NSOpenPanel openPanel];
     op.canChooseFiles = YES; op.canChooseDirectories = YES; op.allowsMultipleSelection = NO;
-    op.message = @"Choose the GOG installer (setup_batman_arkham_origins….exe) or your installed game folder.";
+    op.message = @"Choose the GOG installer (setup_batman_arkham_origins….exe) or your installed game folder (GOG or Steam).";
     if ([op runModal] == NSModalResponseOK && op.URL) [self.delegate dropView:self receivedURL:op.URL];
 }
 @end
@@ -90,7 +90,9 @@ static NSString *ToolPath(void) {
 @property (strong) NSWindow *window;
 @property (strong) DropView *drop;
 @property (strong) NSTextField *status, *destLabel, *toolsLabel;
-@property (strong) NSButton *destButton, *toolsButton, *openButton, *cancelButton, *logToggle;
+@property (strong) NSButton *destButton, *toolsButton, *openButton, *cancelButton, *logToggle, *steamButton;
+@property (strong) NSStackView *steamRow;
+@property (strong) NSURL *steamURL;
 @property (strong) NSProgressIndicator *progress;
 @property (strong) NSTextView *logView;
 @property (strong) NSScrollView *logScroll;
@@ -117,14 +119,25 @@ static NSString *ToolPath(void) {
     NSTextField *title = [NSTextField labelWithString:@"Batman: Arkham Origins for Apple Silicon"];
     title.font = [NSFont systemFontOfSize:20 weight:NSFontWeightBold];
     NSTextField *intro = [NSTextField wrappingLabelWithString:
-        @"This builds a native Mac version of the game from your own GOG copy. No game files are included or downloaded: "
+        @"This builds a native Mac version of the game from your own GOG or Steam copy. No game files are included or downloaded: "
         @"everything is made on this Mac from your copy. It takes about 45–90 minutes."];
     intro.textColor = NSColor.secondaryLabelColor;
     [intro.widthAnchor constraintEqualToConstant:560].active = YES;
 
     self.drop = [[DropView alloc] initWithFrame:NSZeroRect];
     self.drop.delegate = self;
-    self.drop.message = @"Drop the GOG installer (setup_batman_arkham_origins….exe with its .bin files)\nor your installed game folder here — or click to choose";
+    self.drop.message = @"Drop the GOG installer (setup_batman_arkham_origins….exe with its .bin files)\nor your installed game folder (GOG or Steam) here — or click to choose";
+
+    // Steam keeps the game in a hidden Library folder: offer it directly when it is there
+    NSString *steamGame = [NSHomeDirectory() stringByAppendingPathComponent:
+                           @"Library/Application Support/Steam/steamapps/common/Batman Arkham Origins"];
+    BOOL steamDir = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:steamGame isDirectory:&steamDir] && steamDir) {
+        self.steamURL = [NSURL fileURLWithPath:steamGame isDirectory:YES];
+        NSTextField *l = [NSTextField labelWithString:@"Found the Steam version on this Mac."];
+        self.steamButton = [NSButton buttonWithTitle:@"Use Steam Copy" target:self action:@selector(useSteam:)];
+        self.steamRow = [NSStackView stackViewWithViews:@[l, self.steamButton]];
+    }
     [self.drop.widthAnchor constraintEqualToConstant:560].active = YES;
     [self.drop.heightAnchor constraintEqualToConstant:170].active = YES;
 
@@ -172,8 +185,10 @@ static NSString *ToolPath(void) {
     NSStackView *buttons = [NSStackView stackViewWithViews:@[self.logToggle, spacer, self.cancelButton, self.openButton]];
     [buttons.widthAnchor constraintEqualToConstant:560].active = YES;
 
-    NSStackView *root = [NSStackView stackViewWithViews:@[title, intro, self.drop, toolsRow, destRow, self.progress,
-                                                          self.status, self.logScroll, buttons]];
+    NSMutableArray *rows = [NSMutableArray arrayWithObjects:title, intro, self.drop, toolsRow, destRow, self.progress,
+                                                           self.status, self.logScroll, buttons, nil];
+    if (self.steamRow) [rows insertObject:self.steamRow atIndex:3];
+    NSStackView *root = [NSStackView stackViewWithViews:rows];
     root.orientation = NSUserInterfaceLayoutOrientationVertical;
     root.alignment = NSLayoutAttributeLeading;
     root.spacing = 14;
@@ -331,6 +346,7 @@ static NSString *ToolPath(void) {
     return u;
 }
 
+- (void)useSteam:(id)s { (void)s; if (self.drop.enabled && self.steamURL) [self dropView:self.drop receivedURL:self.steamURL]; }
 - (void)dropView:(DropView *)v receivedURL:(NSURL *)url {
     (void)v;
     if (self.task.running) return;
@@ -358,7 +374,7 @@ static NSString *ToolPath(void) {
     self.logView.string = @"";
     self.stepIndex = 0; self.stepCount = 9;
     self.progress.hidden = NO; self.progress.doubleValue = 0;
-    self.drop.enabled = NO; self.destButton.enabled = NO;
+    self.drop.enabled = NO; self.destButton.enabled = NO; self.steamButton.enabled = NO;
     self.activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityIdleSystemSleepDisabled
                                                                  reason:@"Building the game"];
     NSString *script = [engine stringByAppendingPathComponent:@"tools/install_game.py"];
@@ -366,7 +382,7 @@ static NSString *ToolPath(void) {
              status:@"Starting…" completion:^(int rc) {
         [NSProcessInfo.processInfo endActivity:self.activity];
         self.activity = nil;
-        self.drop.enabled = YES; self.destButton.enabled = YES;
+        self.drop.enabled = YES; self.destButton.enabled = YES; self.steamButton.enabled = YES;
         if (rc == 0 && self.builtApp) {
             self.progress.doubleValue = 100;
             self.status.stringValue = [NSString stringWithFormat:@"Done! The game is in %@.",

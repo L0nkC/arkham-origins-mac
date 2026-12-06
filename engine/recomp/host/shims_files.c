@@ -188,6 +188,9 @@ static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp) {
     int fd = open(path, fl, 0644);
     int error=fd<0?errno:0;
     if (trace_files()) fprintf(stderr, "[file] open %s (%s) -> %d errno=%d\n", winpath, path, fd,error);
+    else if (fd >= 0 && (strstr(path, "/DLC/") || strcasestr(path, "Playable_"))) {   // which copy of a DLC package loads
+        static unsigned n; if (__atomic_fetch_add(&n, 1, __ATOMIC_RELAXED) < 200) fprintf(stderr, "[file] package %s\n", winpath);
+    }
     if (fd < 0 && error != ENOENT) {                 // "not there" is routine; anything else is worth seeing
         static unsigned other, exhausted;              // separate caps: path noise must not hide fd exhaustion
         int emfile = error == EMFILE || error == ENFILE;
@@ -534,10 +537,10 @@ static uint32_t find_open(const char *win, uint32_t out, int wide) {
     else { snprintf(f->dir, sizeof f->dir, "."); snprintf(f->pat, sizeof f->pat, "%s", p); }
     f->d = opendir(f->dir);
     if (!f->d || !find_fill_common(f, out, wide)) {
-        if (trace_files()) fprintf(stderr, "[file] find %s (%s / %s) -> none\n", win, f->dir, f->pat);
+        if (trace_files() || strcasestr(win, "DLC")) fprintf(stderr, "[file] find %s (%s / %s) -> none\n", win, f->dir, f->pat);
         if (f->d) closedir(f->d); free(f); SETERR(2); return 0xFFFFFFFFu;
     }
-    if (trace_files()) fprintf(stderr, "[file] find %s (%s / %s) -> found\n", win, f->dir, f->pat);
+    if (trace_files() || strcasestr(win, "DLC")) fprintf(stderr, "[file] find %s (%s / %s) -> found\n", win, f->dir, f->pat);
     return handle_new(H_FIND, f);
 }
 SHIM(FindFirstFileA) { RET(c, find_open(GSTR(ARG(c, 0)), ARG(c, 1), 0), 2); }

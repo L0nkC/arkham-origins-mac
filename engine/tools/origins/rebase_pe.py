@@ -33,6 +33,10 @@ MODULES = [
     ('BatmanOrigins.exe', 'keep'),
 ]
 
+# Modules a supported install may lack, with the size their slot keeps: Steam has no common.dll (the Steam API then
+# comes from the host, steam_origins.c).
+OPTIONAL = {'common.dll': 0x69000}
+
 def hdr(d):
     pe = struct.unpack_from('<I', d, 0x3C)[0]
     assert d[pe:pe + 4] == b'PE\0\0' and struct.unpack_from('<H', d, pe + 4)[0] == 0x14C, 'not a PE32 i386 image'
@@ -84,6 +88,10 @@ def main():
     os.makedirs(os.path.join(out, 'rebased'), exist_ok=True)
     nxt, mods = DLL_REGION[0], []
     for rel, mode in MODULES:
+        if rel in OPTIONAL and not os.path.exists(os.path.join(src, rel)):
+            nxt = (nxt + OPTIONAL[rel] + 0xFFFF) & ~0xFFFF     # keep its slot: later modules' addresses are fixed
+            print('%-36s (not present; slot kept)' % rel)
+            continue
         raw = open(os.path.join(src, rel), 'rb').read()
         h = hdr(raw)
         if mode == 'keep':

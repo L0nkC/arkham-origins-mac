@@ -2239,6 +2239,7 @@ static void pend_drop(int i) { pend[i] = pend[--npend]; pend[npend].tex = nil; }
 @implementation D11Query @end
 #define VIS_SLOTS 65536u
 static id<MTLBuffer> visbuf; static uint32_t vis_next; static D11Query *cur_query; static int occ_on = -1;
+static uint32_t cur_query_handle; static uint64_t cap_query_frame = ~0ull;
 static int menc_vis;      // the open render encoder was created with visbuf attached
 static uint64_t m_q_issued, m_q_real, m_q_young, m_q_waited, m_q_zero;
 static int occ_enabled(void) {
@@ -2268,7 +2269,7 @@ static void mquery_begin(uint32_t q) {
         if (!h || ![h isKindOfClass:[D11Query class]]) { h = [D11Query new]; hput(q, h); }
         h->nslots = 0; h->overflow = 0; h->done = 0; h->active = 1; h->result = 0; h->cb = nil; h->frame = mframe;
         if (cur_query && menc && menc_vis) [menc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
-        cur_query = h; m_q_issued++;
+        cur_query = h; cur_query_handle = q; m_q_issued++;
         query_slot_open();
     }
     MUNLOCK
@@ -2303,6 +2304,7 @@ static int mquery_get(uint32_t q, uint64_t *count) {
             }
         }
         if (h->done) { *count = h->result; r = 1; m_q_real++; } else m_q_young++;
+        if (h->done && h->frame == cap_query_frame) fprintf(stderr, "[occl] captured frame query %#x -> %llu samples (%d slots)\n", q, (unsigned long long)h->result, h->nslots);
     }
     MUNLOCK
     return r;
@@ -2497,6 +2499,7 @@ static void mclear_dsv(uint32_t dsv, uint32_t flags, float z, uint8_t s) {
 @interface CapImg : NSObject { @public id<MTLBuffer> buf; uint32_t w, h, bpr; MTLPixelFormat pf; int pass, att; } @end
 @implementation CapImg @end
 static NSMutableArray<CapImg *> *cap_imgs;
+static void cap_dump_vb_impl(uint32_t count, uint32_t start, int32_t basev);
 static char cap_dir[1024]; static int cap_pass, cap_pass_draws, cap_n; static size_t cap_bytes;
 static NSMutableSet<NSNumber *> *cap_shaders;
 static NSMutableArray *cap_tess;   // per tessellated draw: @[factors copy, patch-constant copy, npatch, pcs]
@@ -2532,7 +2535,7 @@ static void cap_snap(id<MTLTexture> t, NSUInteger level, NSUInteger slice, NSUIn
 static void cap_pass_end(void) {
     if (!cap_pass_draws) return;
     fprintf(cap_txt, "  end of pass %d: %d draws\n", cap_pass, cap_pass_draws);
-    if (cap_imgs.count < 400 && cap_bytes < (1200u << 20)) {
+    if (cap_imgs.count < 600 && cap_bytes < ((size_t)3600 << 20)) {   // enough for a whole 1440p frame (~95 passes)
         for (int i = 0; i < 8; i++) if (pass_rtv[i] && pass_rtv[i] != 0xFFFFFFFFu) { D11View *v = hview(pass_rtv[i]); if (v) cap_snap(v->tex, v->level, v->slice, v->plane, i); }
         if (pass_dsv) { D11View *v = hview(pass_dsv); if (v) cap_snap(v->tex, v->level, v->slice, 0, 8); }
     }
@@ -2605,6 +2608,14 @@ static void cap_write(CapImg *ci) {
     uint32_t ow = W / step, oh = H / step;
     uint8_t *px = malloc((size_t)ow * oh * 4);
     float lo = mn[0], range = mx[0] > mn[0] ? mx[0] - mn[0] : 1;
+    if (depth) {   // raw depth at 1/4 resolution (little-endian float32, w/4 x h/4) for offline visibility checks
+        char rn[1300]; snprintf(rn, sizeof rn, "%s/pass%03d_depth_%ux%u.f32", cap_dir, ci->pass, W / 4, H / 4);
+        FILE *rf = fopen(rn, "wb");
+        for (uint32_t y = 0; rf && y < H / 4; y++) for (uint32_t x = 0; x < W / 4; x++) {
+            float o[4]; cap_px(ci, src + (size_t)(y * 4) * ci->bpr + (size_t)(x * 4) * bpp, o); fwrite(o, 4, 1, rf);
+        }
+        if (rf) fclose(rf);
+    }
     for (uint32_t y = 0; y < oh; y++) for (uint32_t x = 0; x < ow; x++) {
         float o[4]; cap_px(ci, src + (size_t)(y * step) * ci->bpr + (size_t)(x * step) * bpp, o);
         uint8_t *d = px + ((size_t)y * ow + x) * 4;
@@ -2636,7 +2647,7 @@ static void cap_begin(void) {
     cap_txt = fopen(p, "w");
     if (!cap_txt) return;
     cap_imgs = [NSMutableArray array]; cap_shaders = [NSMutableSet set]; cap_tess = [NSMutableArray array];
-    cap_pass = 0; cap_pass_draws = 0; cap_bytes = 0; cap_on = 1;
+    cap_pass = 0; cap_pass_draws = 0; cap_bytes = 0; cap_on = 1; cap_query_frame = mframe;
     fprintf(stderr, "[d3d11-metal] capturing frame %llu into %s\n", (unsigned long long)mframe, cap_dir);
 }
 static void cap_finish(void) {   // after the frame's command buffer completed
@@ -2730,6 +2741,43 @@ static void cap_draw(int indexed, uint32_t count, uint32_t inst, uint32_t start,
             fprintf(cap_txt, "    %s cb%d %#x size %u storage %#x usage %u:", st == ST_PS ? "ps" : "vs", i, b, h->size, FG(b, 6), G32(F(b, 0) + 4));
             for (uint32_t r = 0; r < n; r++) fprintf(cap_txt, " [%u] %g %g %g %g%s", r, g[r * 4], g[r * 4 + 1], g[r * 4 + 2], g[r * 4 + 3],
                                                     memcmp(g + r * 4, sh + r * 4, 16) ? "(!=shadow)" : "");
+            fprintf(cap_txt, "\n");
+        }
+        cap_dump_vb_impl(count, start, 0);
+    }
+    if (cur_query) fprintf(cap_txt, "    query %#x slot-pass %d\n", cur_query_handle, cur_query->nslots);
+    if (indexed && count <= 36 && !ps) {   // occlusion-query boxes: their 8 corners and index list
+        cap_dump_vb_impl(8, 0, basev);
+        if (ctx.ib) {
+            NSUInteger off; id<MTLBuffer> mb = buf_gpu(ctx.ib, &off);
+            int is16 = ctx.ib_fmt == 57;
+            fprintf(cap_txt, "    ib:");
+            for (uint32_t k = 0; mb && k < count; k++) {
+                NSUInteger at = off + ctx.ib_off + (NSUInteger)(start + k) * (is16 ? 2 : 4);
+                if (at + 4 > mb.length) break;
+                const uint8_t *q = (const uint8_t *)mb.contents + at;
+                fprintf(cap_txt, " %u", is16 ? (unsigned)*(const uint16_t *)q : *(const uint32_t *)q);
+            }
+            fprintf(cap_txt, "\n");
+        }
+    }
+}
+static void cap_dump_vb_impl(uint32_t count, uint32_t start, int32_t basev) {
+    {
+        for (int s = 0; s < 4; s++) {   // vertex data of small draws (sprites): lets the GPU-side positions be recomputed offline
+            uint32_t b = ctx.vb[s], stride = ctx.vb_stride[s];
+            if (!b || !stride) continue;
+            NSUInteger off; id<MTLBuffer> mb = buf_gpu(b, &off);
+            if (!mb) continue;
+            fprintf(cap_txt, "    vb%d stride %u:", s, stride);
+            for (uint32_t k = 0; k < count; k++) {
+                NSUInteger at = off + ctx.vb_off[s] + (NSUInteger)((int64_t)start + basev + k) * stride;
+                if (at + stride > mb.length) break;
+                const float *f = (const float *)((const uint8_t *)mb.contents + at);
+                fprintf(cap_txt, " {");
+                for (uint32_t j = 0; j < stride / 4 && j < 24; j++) fprintf(cap_txt, "%s%g", j ? " " : "", f[j]);
+                fprintf(cap_txt, "}");
+            }
             fprintf(cap_txt, "\n");
         }
     }

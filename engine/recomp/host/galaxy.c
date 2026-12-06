@@ -82,6 +82,17 @@ static void ach_save(void) {
     fclose(f);
 }
 static int ach_find(const char *n) { for (int i = 0; i < nach; i++) if (!strcmp(ach[i], n)) return i; return -1; }
+// Shared with the host Steam API (steam_origins.c), so GOG and Steam installs keep one achievement list.
+// op: 0 = query, 1 = unlock, 2 = clear, 3 = save to disk. Returns whether `name` is unlocked (after the op).
+int origins_ach_op(const char *name, int op) {
+    pthread_mutex_lock(&gx_lock); ach_load();
+    int i = name ? ach_find(name) : -1;
+    if (op == 1 && name && i < 0 && nach < 256) { snprintf(ach[nach], sizeof ach[0], "%s", name); i = nach++; fprintf(stderr, "[steam] achievement unlocked: %s\n", name); }
+    if (op == 2 && i >= 0) { memmove(ach[i], ach[i + 1], sizeof ach[0] * (size_t)(nach - i - 1)); nach--; i = -1; }
+    if (op == 3) ach_save();
+    pthread_mutex_unlock(&gx_lock);
+    return i >= 0;
+}
 
 // ---- object construction -------------------------------------------------------------------------
 static void gx_missing(CPU *c) {

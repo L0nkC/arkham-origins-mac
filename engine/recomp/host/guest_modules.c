@@ -174,7 +174,22 @@ int origins_nv_disabled(void) {
     }
     return v;
 }
-static int nv_blocked(int i) { return !strncasecmp(mods[i].file, "GFSDK_", 6) && origins_nv_disabled(); }
+// ~/Library/Logs/ArkhamOrigins/host-steam-api present -> GOG's common.dll is not loaded and the Steam API comes
+// from the host (steam_origins.c), as on a Steam install: lets that path be tested on GOG.
+static int host_steam_forced(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *home = getenv("HOME"); char p[1024];
+        snprintf(p, sizeof p, "%s/Library/Logs/ArkhamOrigins/host-steam-api", home ? home : "/tmp");
+        FILE *f = fopen(p, "r"); v = f != NULL; if (f) fclose(f);
+        if (v) fprintf(stderr, "[modules] host-steam-api present: common.dll not loaded, host Steam API used\n");
+    }
+    return v;
+}
+static int nv_blocked(int i) {
+    if (!strcasecmp(mods[i].file, "common.dll")) return host_steam_forced();
+    return !strncasecmp(mods[i].file, "GFSDK_", 6) && origins_nv_disabled();
+}
 // Called by the import binder for every (dll, name). Returns 1 and the address when `dll` is a guest
 // module; 0 sends the import to the host shims.
 int guest_module_resolve(const char *dll, const char *name, uint32_t *out) {

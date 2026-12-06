@@ -245,6 +245,21 @@ SHIM(RaiseException) {
         return;
     }
     fprintf(stderr, "[host] RaiseException(code=%#x, flags=%#x, nargs=%u) — SEH dispatch not implemented yet\n", ARG(c, 0), ARG(c, 1), ARG(c, 2));
+    if (ARG(c, 0) == 0xe06d7363u && ARG(c, 2) >= 3) {   // MSVC C++ throw: {magic, object, ThrowInfo}
+        uint32_t args = ARG(c, 3), obj = G32(args + 4), ti = G32(args + 8);
+        uint32_t cta = ti ? G32(ti + 12) : 0, n = cta ? G32(cta) : 0;
+        for (uint32_t i = 0; i < n && i < 4; i++) {
+            uint32_t ct = G32(cta + 4 + 4 * i), td = ct ? G32(ct + 4) : 0;
+            if (td) fprintf(stderr, "[host]   C++ exception type %s\n", GSTR(td + 8));
+        }
+        extern void origins_cxx_throw(CPU *c, uint32_t obj, const char *type) __attribute__((weak));
+        uint32_t ct0 = n ? G32(cta + 4) : 0, td0 = ct0 ? G32(ct0 + 4) : 0;
+        if (origins_cxx_throw && td0) origins_cxx_throw(c, obj, GSTR(td0 + 8));   // longjmps if a catch handles it
+        uint32_t what = obj ? G32(obj + 4) : 0;            // std::exception::what() string, when it is one
+        if (what > 0x10000 && what < 0xf0000000u && MEM[what] >= 0x20 && MEM[what] < 0x7f) fprintf(stderr, "[host]   what(): %.300s\n", GSTR(what));
+        extern void origins_report_fatal(void) __attribute__((weak));
+        if (origins_report_fatal) origins_report_fatal();
+    }
     rt_trap(c, TRAP_UNSUPPORTED, ARG(c, 0));
 }
 SHIM(RtlUnwind) { fprintf(stderr, "[host] RtlUnwind — not implemented yet\n"); rt_trap(c, TRAP_UNSUPPORTED, 0); }

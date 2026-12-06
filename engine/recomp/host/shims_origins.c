@@ -10,6 +10,7 @@
 // exports are stdcall; Steam API, GameWorks (mangled "YA" and plain C) and the C++ runtime
 // helpers are cdecl. Every shim pops exactly what the original export pops.
 #include <errno.h>
+#include <setjmp.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
@@ -876,6 +877,19 @@ static const GameLang *game_lang(void) {
     }
     const GameLang *r = &game_langs[0];
     for (size_t i = 0; i < sizeof game_langs / sizeof *game_langs; i++) if (!strcasecmp(code, game_langs[i].code)) r = &game_langs[i];
+    // Languages with their own speech need CookedPCConsole/<dub>. GOG ships every dub; Steam downloads only the one
+    // chosen in Steam, and a missing dub would leave the game without its speech packages: fall back to English.
+    static const char *const dubs[][2] = {{"deu", "German"}, {"fra", "French(France)"}, {"ita", "Italian"}, {"esn", "Spanish(Spain)"},
+                                          {"esm", "Spanish(Mexico)"}, {"por", "Portuguese(Brazil)"}};
+    for (size_t i = 0; i < sizeof dubs / sizeof *dubs; i++) {
+        if (strcmp(r->code, dubs[i][0])) continue;
+        char w[160], dir[1024]; struct stat st;
+        snprintf(w, sizeof w, "C:\\Games\\ArkhamOrigins\\BMGame\\CookedPCConsole\\%s", dubs[i][1]); host_path(w, dir, sizeof dir);
+        if (stat(dir, &st) || !S_ISDIR(st.st_mode)) {
+            fprintf(stderr, "[origins] language %s: voices (%s) not installed, using English\n", r->code, dubs[i][1]);
+            r = &game_langs[0];
+        }
+    }
     fprintf(stderr, "[origins] language %s (%s, LANGID %#x) from %s\n", r->code, r->steam, r->langid,
             e && *e ? "the launcher" : code[0] ? "UserEngine.ini" : "default");
     g = r;
@@ -885,6 +899,78 @@ const char *origins_language_steam(void) { return game_lang()->steam; }
 uint32_t origins_language_id(void) { return game_lang()->langid; }
 // Diagnostics: the language the engine settled on (GOG build 37592: global FString at 0x18b28e0, set from
 // SteamApps()->GetCurrentGameLanguage() with [Engine.Engine] Language / GetUserDefaultLangID as fallbacks).
+// ---- C++ exceptions thrown through UObject::StaticLoadObject ---------------------------------------
+// The port has no SEH/C++ exception dispatch. StaticLoadObject (0x491a90) wraps its work in
+// try { ... } catch (const TCHAR* Error) { report per LoadFlags; return NULL; }, and appThrowf (0x469fb0)
+// throws such strings, e.g. "Failed to find object" for an optional asset (Cold Cold Heart's
+// ModuleTargetsBW HUD movie). The build renames the translated function to g_491a90_body and this
+// wrapper stands in: a wchar_t* throw while its try block is active (EH state 1..15, at [ebp-4]) longjmps
+// back here; we then do what MSVC's __CxxFrameHandler3 would: point fs:0 at the frame's registration,
+// store the caught pointer in the catch variable ([ebp-0x2c]), run the game's own catch block (funclet
+// 0x49208f, which logs or rethrows according to LoadFlags) on the try's saved ESP ([ebp-0x10]), and resume
+// at the continuation it returns (0x49205b: frees the name copy, returns Result, restores registers).
+// Destructors of the frames between the throw and here are skipped (a few leaked temporaries).
+void g_491a90_body(CPU *c);
+void g_49208f(CPU *c);
+void g_49205b(CPU *c);
+typedef struct { jmp_buf jb; uint32_t esp0, seh, thrown; uint8_t top; } SloFrame;
+static _Thread_local SloFrame *slo_frames[64];
+static _Thread_local int slo_depth;
+#define R_FSBASE 272
+void g_491a90(CPU *c) {
+    SloFrame f;
+    f.esp0 = REG(c, R_ESP);
+    f.seh = G32(REG(c, R_FSBASE));
+    f.top = c->r[REG_TOP];
+    if (slo_depth >= 64) { g_491a90_body(c); return; }
+    int depth = slo_depth;
+    slo_frames[slo_depth++] = &f;
+    if (!_setjmp(f.jb)) { g_491a90_body(c); slo_depth = depth; return; }
+    slo_depth = depth;                       // this frame caught; outer frames stay active
+    static unsigned shown;
+    if (shown++ < 32) {
+        char m[300]; size_t k = 0;
+        for (uint32_t i = 0; f.thrown && i < 299; i++) { uint16_t ch; memcpy(&ch, MEM + f.thrown + 2 * i, 2); if (!ch) break; m[k++] = ch < 128 ? (char)ch : '?'; }
+        m[k] = 0;
+        fprintf(stderr, "[origins] StaticLoadObject caught: %s (returns None, as on Windows)\n", m);
+    }
+    uint32_t ebp = f.esp0 - 4;
+    c->r[REG_TOP] = f.top;
+    P32(REG(c, R_FSBASE), ebp - 0xc);       // the frame's own EH registration is innermost again
+    P32(ebp - 0x2c, f.thrown);               // catch (const TCHAR* Error)
+    SETREG(c, 20 /* EBP */, ebp);
+    uint32_t sp = G32(ebp - 0x10);           // ESP saved when the try was entered
+    SETREG(c, R_ESP, sp - 4); P32(sp - 4, HOST_EXIT_THUNK);
+    g_49208f(c);                             // the game's catch block; returns the continuation in EAX
+    if (REG(c, R_EAX) != 0x49205bu) fprintf(stderr, "[origins] StaticLoadObject: unexpected continuation %#x\n", REG(c, R_EAX));
+    SETREG(c, 20 /* EBP */, ebp);
+    SETREG(c, R_ESP, sp);
+    g_49205b(c);                             // epilogue: returns Result to our caller (pops the return address)
+}
+// Called by RaiseException for an MSVC C++ throw. Returns only if no active StaticLoadObject try block
+// should catch it.
+void origins_cxx_throw(CPU *c, uint32_t obj, const char *type) {
+    if (strcmp(type, ".PA_W") || !obj) return;
+    while (slo_depth > 0) {
+        SloFrame *f = slo_frames[slo_depth - 1];
+        uint32_t state = G32(f->esp0 - 4 - 4);
+        if (state >= 1 && state <= 15) { f->thrown = G32(obj); _longjmp(f->jb, 1); }
+        slo_depth--;                         // thrown outside that frame's try (e.g. from its catch block): look further out
+    }
+    (void)c;
+}
+
+// appErrorf (0x469fb0) formats the fatal message into the wide buffer at 0x182f920, then throws.
+void origins_report_fatal(void) {
+    char m[1024]; size_t k = 0;
+    for (uint32_t i = 0; i < 0x1000 && k < sizeof m - 1; i++) {
+        uint16_t ch; memcpy(&ch, MEM + 0x182f920 + 2 * i, 2);
+        if (!ch) break;
+        m[k++] = ch < 128 ? (char)ch : '?';
+    }
+    m[k] = 0;
+    if (k) fprintf(stderr, "[origins] engine fatal error: %s\n", m);
+}
 void origins_report_language(void) {
     uint32_t p = G32(0x18b28e0), n = G32(0x18b28e4); char a[16] = "";
     for (uint32_t i = 0; p && i < n && i < sizeof a - 1; i++) { uint16_t ch; memcpy(&ch, MEM + p + 2 * i, 2); a[i] = ch && ch < 128 ? (char)ch : 0; if (!ch) break; }

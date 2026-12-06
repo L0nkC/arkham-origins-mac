@@ -128,12 +128,19 @@ def main():
                 flags += ['-I', str(unicorn / 'include')]
             if src.suffix == '.m':
                 flags += ['-fobjc-arc', '-Wno-deprecated-declarations']
+            # StaticLoadObject: the host wraps it to emulate its catch (TCHAR*) block (shims_origins.c)
+            patched = None
+            old = b'void g_491a90(CPU *c){RT_ENTER(0x491a90u);'
+            if args.generated and src.parent.resolve() == args.generated.resolve() and old in content:
+                content = content.replace(old, b'void g_491a90_body(CPU *c){RT_ENTER(0x491a90u);', 1)
+                patched = tmp / f'patched-{idx}-{src.name}'
+                patched.write_bytes(content)
             key = hashlib.sha256(config + json.dumps(base + flags).encode() + src.name.encode() + content).hexdigest()
             stored = args.cache / (key + '.o') if args.cache else None
             if stored and stored.exists() and old_manifest.get(stored.name) == digest(stored):
                 return str(stored), True
             out = tmp / f'{idx}.o'
-            cmd = base + flags + ['-c', str(src), '-o', str(out)]
+            cmd = base + flags + ['-c', str(patched or src), '-o', str(out)]
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if res.returncode != 0:
                 raise RuntimeError(f'compile failed: {src}\n{res.stdout}')

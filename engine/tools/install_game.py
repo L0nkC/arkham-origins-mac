@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build Batman: Arkham Origins for Apple Silicon from the user's own GOG copy.
+"""Build Batman: Arkham Origins for Apple Silicon from the user's own GOG or Steam copy.
 
 usage: install_game.py <source> [--dest DIR] [--work DIR] [--jobs N] [--keep-work]
 
 <source> is one of
   - the GOG offline installer: setup_batman_arkham_origins_*.exe (its .bin parts next to it)
-  - an installed copy: the game folder, or its SinglePlayer folder
+  - an installed copy: the game folder, or its SinglePlayer folder (GOG, or Steam: steamapps/common/Batman Arkham Origins)
 
 Result: DIR/Batman Arkham Origins.app and DIR/game/SinglePlayer (default DIR: ~/Applications/Batman Arkham Origins).
 Progress lines for the installer app start with "STEP n/N" and "PROGRESS".
@@ -27,6 +27,10 @@ GHIDRA_SCRIPTS = TOOLS / 'ghidra'
 DATA = TOOLS / 'data'
 
 EXE_SHA256 = 'ccf09da52f91bb4a308377de036676288f177c499035f4771f5c315b57049703'   # GOG build 37592
+# The Steam exe is the same game build behind Steam's DRM wrapper; origins/steam2gog.py turns it into the GOG file.
+STEAM_EXE_SHA256 = '1c373ed6edd3f5d42b097fcb2fc592811671b6f7d54b764b043b01e47871e5c2'
+# Steam has no common.dll (GOG's Steam API library): the app then provides the Steam API itself.
+OPTIONAL_DLLS = {'common.dll'}
 # game DLLs that are translated to native code. The PhysX/APEX physics run every frame (cloth, particles,
 # destruction, ragdolls); left in the interpreter they made combat lag badly.
 TRANSLATED_DLLS = ['msvcr100.dll', 'PhysXExtensions.dll', 'ApexFrameworkCHECKED_x86.dll', 'common.dll',
@@ -144,6 +148,8 @@ def get_game(source, dest):
     sp = find_singleplayer(source)
     if not sp:
         fail(f'No Batman: Arkham Origins installation found in {source}')
+    if sha256(sp / 'Binaries/Win32/BatmanOrigins.exe') == STEAM_EXE_SHA256:
+        return steam_copy(sp, dest)
     if free_gb(dest) < 20:
         fail(f'Not enough free disk space: about 20 GB is needed, {free_gb(dest):.0f} GB is free.')
     game_link.parent.mkdir(parents=True, exist_ok=True)
@@ -156,19 +162,54 @@ def get_game(source, dest):
     return sp
 
 
+def steam_copy(sp, dest):
+    """Steam copy: the game writes its settings into its folder and its exe has to be converted, so it runs from a
+    copy in DEST/game (an APFS clone when on the same disk: no extra space), never from the Steam folder itself."""
+    copy = dest / 'game' / 'SinglePlayer'
+    exe = copy / 'Binaries/Win32/BatmanOrigins.exe'
+    if copy.is_symlink():
+        fail(f'{copy} points to another game folder; remove it first.')
+    if copy.is_dir() and exe.is_file() and sha256(exe) == EXE_SHA256:
+        log(f'Steam copy already prepared: {copy}')
+        return copy
+    if copy.exists():
+        fail(f'{copy} already exists but is not a prepared Steam copy; remove it first.')
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    log('Steam version: copying the game folder (the Steam folder itself is not changed)...')
+    if subprocess.run(['cp', '-cR', str(sp), str(copy)], capture_output=True).returncode != 0:
+        shutil.rmtree(copy, ignore_errors=True)
+        if free_gb(dest) < 20:
+            fail(f'Not enough free disk space for a copy of the game: about 20 GB is needed, {free_gb(dest):.0f} GB is free.')
+        log('  (a full copy, as the Steam folder is on another disk; about 15 GB)')
+        if subprocess.run(['cp', '-R', str(sp), str(copy)], capture_output=True).returncode != 0:
+            shutil.rmtree(copy, ignore_errors=True)
+            fail('Copying the Steam game folder failed.')
+    steam_exe = exe.with_name('BatmanOrigins.exe.steam')
+    exe.rename(steam_exe)
+    if run_logged([sys.executable, str(TOOLS / 'origins/steam2gog.py'), str(steam_exe), str(exe)], dest / 'steam2gog.log'):
+        exe.unlink(missing_ok=True)
+        steam_exe.rename(exe)
+        fail(f'Converting the Steam BatmanOrigins.exe failed; see {dest / "steam2gog.log"}')
+    steam_exe.unlink()
+    log(f'Using a copy of the Steam game: {copy}')
+    return copy
+
+
 def verify_game(sp, modules_manifest):
     win32 = sp / 'Binaries/Win32'
     exe = win32 / 'BatmanOrigins.exe'
     if sha256(exe) != EXE_SHA256:
-        fail('BatmanOrigins.exe is not the GOG version this port supports (GOG build 37592).')
+        fail('BatmanOrigins.exe is not a version this port supports (GOG build 37592, or the current Steam version).')
     for m in modules_manifest['modules']:
         p = win32 / m['source']
+        if m['source'] in OPTIONAL_DLLS and not p.exists():
+            continue
         if not p.is_file() or sha256(p) != m['sha256']:
             fail(f'Game file {m["source"]} is missing or different from the supported GOG version.')
     for need in ('BMGame/CookedPCConsole', 'BMGame/Config/DefaultEngine.ini'):
         if not (sp / need).exists():
             fail(f'The game installation is incomplete: {need} is missing.')
-    log('Game files verified (GOG build 37592)')
+    log('Game files verified' + (' (Steam version)' if not (win32 / 'common.dll').exists() else ' (GOG build 37592)'))
     return exe
 
 
@@ -309,6 +350,8 @@ def main():
     step(6, STEPS[5])
     dll_dirs = []
     for dll in TRANSLATED_DLLS:
+        if dll in OPTIONAL_DLLS and not (rebased / dll).exists():
+            continue
         ident = dll.rsplit('.', 1)[0].lower()
         log(f'  {dll}')
         w = work / f'translate-{ident}'

@@ -1305,7 +1305,7 @@ static BOOL nintendo_swap_enabled(void) {
     if (!getenv("ORIGINS_MODULES_DIR")) {
         NSURL *bundled = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"modules" isDirectory:YES];
         NSURL *sibling = [[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"../../modules/rebased" isDirectory:YES] URLByStandardizingPath];
-        NSURL *m = [fm fileExistsAtPath:[bundled URLByAppendingPathComponent:@"common.dll"].path] ? bundled : sibling;
+        NSURL *m = [fm fileExistsAtPath:[bundled URLByAppendingPathComponent:@"msvcr100.dll"].path] ? bundled : sibling;   // (no common.dll on Steam)
         setenv("ORIGINS_MODULES_DIR", m.fileSystemRepresentation, 1);
     }
 
