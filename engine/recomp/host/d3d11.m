@@ -1437,7 +1437,7 @@ static void submit(int wait) {
 
 // ---- buffers ------------------------------------------------------------------------------------------------------------
 static void zc_init(uint32_t b, D11Buf *h);
-static D11Buf *hbuf(uint32_t b) {
+__attribute__((noinline)) static D11Buf *hbuf_slow(uint32_t b) {
     D11Buf *h = hget(b);
     if (h) return h;
     h = [D11Buf new];
@@ -1449,6 +1449,7 @@ static D11Buf *hbuf(uint32_t b) {
     if (FG(b, 7)) zc_init(b, h);
     return h;
 }
+static inline __attribute__((always_inline)) D11Buf *hbuf(uint32_t b) { CFTypeRef p_ = htab_get(b); return p_ ? (__bridge D11Buf *)p_ : hbuf_slow(b); }
 static void mbuf_created(uint32_t b, uint32_t init) {
     MLOCK
     D11Buf *h = hbuf(b);
@@ -1527,9 +1528,8 @@ static void buf_dedicated(D11Buf *h) {
     h->cur = [mdev newBufferWithBytes:h->shadow length:h->size ? h->size : 4 options:MTLResourceStorageModeShared];
     h->off = 0; h->in_ring = 0; m_up_dedicated++; m_up_bytes += h->size;
 }
-static id<MTLBuffer> buf_gpu(uint32_t b, NSUInteger *off) {
-    D11Buf *h = hbuf(b);
-    if (h->zc) { h->vframe[h->cv] = mframe; *off = 0; return h->vb[h->cv]; }
+// (re)upload a changed buffer: per-frame ring for small often-rewritten buffers, else its own MTLBuffer
+__attribute__((noinline)) static void buf_gpu_update(D11Buf *h) {
     if (h->dirty || !h->cur) {
         // buffers rewritten often (constants, dynamic geometry) go through the per-frame ring; the rest get their own
         // MTLBuffer once, so unchanged geometry is not copied again every frame
@@ -1537,12 +1537,17 @@ static id<MTLBuffer> buf_gpu(uint32_t b, NSUInteger *off) {
             h->off = ring_put(h->shadow, h->size); h->cur = mring[ring_i]; h->in_ring = 1; h->cur_frame = mframe; m_up_ring++; m_up_bytes += h->size;
         } else buf_dedicated(h);
         h->dirty = 0; h->version++;
-    } else if (h->in_ring && h->cur_frame != mframe) {
-        buf_dedicated(h);       // unchanged since an earlier frame: stop re-copying it, keep a dedicated copy
-    }
-    *off = h->off;
-    return h->cur;
+    } else buf_dedicated(h);       // unchanged since an earlier frame: stop re-copying it, keep a dedicated copy
 }
+// returns the buffer unretained (owned by the D11Buf, which the handle table holds): no ARC traffic per binding
+static inline __attribute__((always_inline)) void *buf_gpu_raw(uint32_t b, NSUInteger *off) {
+    __unsafe_unretained D11Buf *h = hbuf(b);
+    if (h->zc) { h->vframe[h->cv] = mframe; *off = 0; return (__bridge void *)h->vb[h->cv]; }
+    if (h->dirty || !h->cur || (h->in_ring && h->cur_frame != mframe)) buf_gpu_update(h);
+    *off = h->off;
+    return (__bridge void *)h->cur;
+}
+#define buf_gpu(b, off) ((__bridge id<MTLBuffer>)buf_gpu_raw((b), (off)))
 
 // ---- bandwidth optimisations (Apple GPUs are tile based: every attachment load/store is full-size memory traffic) -------
 // On unless ~/Library/Logs/ArkhamOrigins/no-pass-opt exists at launch:
@@ -1567,10 +1572,10 @@ static int dxgi_typeless(uint32_t f) {
     default: return 0;
     }
 }
-static uint64_t m_clears_folded, m_clears_flushed, m_depth_dropped;
+static uint64_t m_clears_folded, m_clears_flushed, m_depth_dropped, m_pass_kept;
 
 // ---- textures -----------------------------------------------------------------------------------------------------------
-static D11Tex *htex(uint32_t t) {
+__attribute__((noinline)) static D11Tex *htex_slow(uint32_t t) {
     D11Tex *h = hget(t);
     if (h) return h;
     TexDesc d = tex_desc(t);
@@ -1610,6 +1615,7 @@ static D11Tex *htex(uint32_t t) {
     hput(t, h);
     return h;
 }
+static inline __attribute__((always_inline)) D11Tex *htex(uint32_t t) { CFTypeRef p_ = htab_get(t); return p_ ? (__bridge D11Tex *)p_ : htex_slow(t); }
 // upload one subresource from guest memory (rows of `pitch` bytes) through the ring and a blit
 static void tex_upload(D11Tex *h, uint32_t sub, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t hh, uint32_t dd,
                        const uint8_t *src, uint32_t pitch, uint32_t dpitch) {
@@ -1680,7 +1686,7 @@ static void mtex_from_storage(uint32_t t, uint32_t sub) {
 }
 
 // ---- views --------------------------------------------------------------------------------------------------------------
-static D11View *hview(uint32_t v) {
+__attribute__((noinline)) static D11View *hview_slow(uint32_t v) {
     D11View *h = hget(v);
     if (h) return h;
     h = [D11View new];
@@ -1765,6 +1771,7 @@ static D11View *hview(uint32_t v) {
     hput(v, h);
     return h;
 }
+static inline __attribute__((always_inline)) D11View *hview(uint32_t v) { CFTypeRef p_ = htab_get(v); return p_ ? (__bridge D11View *)p_ : hview_slow(v); }
 // texture for a buffer SRV (texture_buffer), rebuilt when the buffer's GPU copy changes
 static id<MTLTexture> buffer_srv_tex(D11View *v) {
     NSUInteger off; id<MTLBuffer> b = buf_gpu(v->res, &off);
@@ -1793,7 +1800,7 @@ static MTLStencilOperation sop11(uint32_t o) {
         MTLStencilOperationIncrementClamp, MTLStencilOperationDecrementClamp, MTLStencilOperationInvert, MTLStencilOperationIncrementWrap, MTLStencilOperationDecrementWrap};
     return o <= 8 ? m[o] : MTLStencilOperationKeep;
 }
-static id<MTLDepthStencilState> dss_state(uint32_t o) {
+__attribute__((noinline)) static id<MTLDepthStencilState> dss_state_slow(uint32_t o) {
     if (!o) {   // D3D11 default: depth test LESS + write, no stencil
         static id<MTLDepthStencilState> def;
         if (!def) { MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new]; d.depthCompareFunction = MTLCompareFunctionLess; d.depthWriteEnabled = YES; def = [mdev newDepthStencilStateWithDescriptor:d]; }
@@ -1818,6 +1825,7 @@ static id<MTLDepthStencilState> dss_state(uint32_t o) {
     hput(o, s);
     return s;
 }
+static inline __attribute__((always_inline)) id<MTLDepthStencilState> dss_state(uint32_t o) { CFTypeRef p_ = htab_get(o); return p_ ? (__bridge id<MTLDepthStencilState>)p_ : dss_state_slow(o); }
 static MTLSamplerAddressMode addr11(uint32_t a) {
     switch (a) {
     case 1: return MTLSamplerAddressModeRepeat;
@@ -1827,7 +1835,7 @@ static MTLSamplerAddressMode addr11(uint32_t a) {
     default: return MTLSamplerAddressModeClampToEdge;
     }
 }
-static id<MTLSamplerState> samp_state(uint32_t o) {
+__attribute__((noinline)) static id<MTLSamplerState> samp_state_slow(uint32_t o) {
     if (!o) return default_samp;
     id s = hget(o);
     if (s) return s;
@@ -1850,6 +1858,7 @@ static id<MTLSamplerState> samp_state(uint32_t o) {
     hput(o, s);
     return s;
 }
+static inline __attribute__((always_inline)) id<MTLSamplerState> samp_state(uint32_t o) { CFTypeRef p_ = htab_get(o); return p_ ? (__bridge id<MTLSamplerState>)p_ : samp_state_slow(o); }
 static MTLBlendFactor bf11(uint32_t b) {
     switch (b) {
     case 1: return MTLBlendFactorZero; case 2: return MTLBlendFactorOne;
@@ -1871,7 +1880,7 @@ static MTLBlendOperation bop11(uint32_t o) {
 
 // ---- shaders ------------------------------------------------------------------------------------------------------------
 static uint64_t shader_hash(const uint8_t *code, uint32_t size);
-static D11Shader *hshader(uint32_t s) {
+__attribute__((noinline)) static D11Shader *hshader_slow(uint32_t s) {
     if (!s) return nil;
     D11Shader *h = hget(s);
     if (h) return h;
@@ -1889,6 +1898,7 @@ static D11Shader *hshader(uint32_t s) {
     hput(s, h);
     return h;
 }
+static inline __attribute__((always_inline)) D11Shader *hshader(uint32_t s) { CFTypeRef p_ = htab_get(s); return p_ ? (__bridge D11Shader *)p_ : hshader_slow(s); }
 static void dump_msl(const char *msl, const char *why) {
     static int n; if (n >= 20) return;
     const char *dir = getenv("ORIGINS_D3D11_DUMP");
@@ -2425,9 +2435,26 @@ static int draw_uses_depth(void) {
     return dw[0] != 0 || dw[3] != 0;                          // DepthEnable / StencilEnable
 }
 static int pass_nodepth;   // the open pass left ctx.dsv unattached
+// does any bound SRV read the texture of depth view `dsv`?
+static int srvs_read_dsv(uint32_t dsv) {
+    D11View *d = dsv ? hview(dsv) : NULL;
+    if (!d) return 0;
+    for (int st = 0; st < NSTAGE; st++) for (int i = 0; i < 128; i++) {
+        uint32_t sv = ctx.srv[st][i];
+        if (!sv) continue;
+        D11View *v = hview(sv);
+        if (v && v->res == d->res) return 1;
+    }
+    return 0;
+}
 static int ensure_pass(void) {
-    int want_depth = !popt_on() || !ctx.dsv || draw_uses_depth();
+    int uses_depth = !ctx.dsv || draw_uses_depth();
+    int want_depth = !popt_on() || uses_depth;
     if (menc && !memcmp(pass_rtv, ctx.rtv, sizeof pass_rtv) && pass_dsv == ctx.dsv && !(pass_nodepth && want_depth)) return 1;
+    // Same colour targets, only the depth view changed, and this draw neither tests nor writes depth/stencil: draw into
+    // the open pass. (UE3's per-light loop switches between the read-only and writable depth views around a full-screen
+    // draw with depth off; a new pass there costs a full load/store of the 1440p targets, twelve times a frame.)
+    if (menc && popt_on() && !uses_depth && !memcmp(pass_rtv, ctx.rtv, sizeof pass_rtv) && !srvs_read_dsv(pass_dsv)) { m_pass_kept++; return 1; }
     // a pass without colour targets must keep its depth buffer
     int anyc = 0; for (int i = 0; i < 8; i++) anyc |= ctx.rtv[i] != 0;
     if (!anyc) want_depth = 1;
@@ -2735,7 +2762,7 @@ static void cap_draw(int indexed, uint32_t count, uint32_t inst, uint32_t start,
             uint32_t b = ctx.cb[st][i];
             if (!b) continue;
             D11Buf *h = hbuf(b);
-            NSUInteger off; id<MTLBuffer> mb = buf_gpu(b, &off);
+            NSUInteger off; __unsafe_unretained id<MTLBuffer> mb = buf_gpu(b, &off);
             const float *g = (const float *)((const uint8_t *)mb.contents + off), *sh = (const float *)h->shadow;
             uint32_t n = h->size / 16; if (n > 16) n = 16;
             fprintf(cap_txt, "    %s cb%d %#x size %u storage %#x usage %u:", st == ST_PS ? "ps" : "vs", i, b, h->size, FG(b, 6), G32(F(b, 0) + 4));
@@ -2767,7 +2794,7 @@ static void cap_dump_vb_impl(uint32_t count, uint32_t start, int32_t basev) {
         for (int s = 0; s < 4; s++) {   // vertex data of small draws (sprites): lets the GPU-side positions be recomputed offline
             uint32_t b = ctx.vb[s], stride = ctx.vb_stride[s];
             if (!b || !stride) continue;
-            NSUInteger off; id<MTLBuffer> mb = buf_gpu(b, &off);
+            NSUInteger off; __unsafe_unretained id<MTLBuffer> mb = buf_gpu(b, &off);
             if (!mb) continue;
             fprintf(cap_txt, "    vb%d stride %u:", s, stride);
             for (uint32_t k = 0; k < count; k++) {
@@ -2901,22 +2928,22 @@ static void bind_stage(int st, D11Shader *h, int frag) {
     for (int i = 0; i < 14; i++) if (h->info.cbs >> i & 1) {
         uint32_t b = ctx.cb[st][i];
         if (!b) continue;
-        NSUInteger off; id<MTLBuffer> mb = buf_gpu(b, &off);
+        NSUInteger off; __unsafe_unretained id<MTLBuffer> mb = buf_gpu(b, &off);
         if (frag) [menc setFragmentBuffer:mb offset:off atIndex:i]; else [menc setVertexBuffer:mb offset:off atIndex:i];
     }
     for (int t = 0; t < DX_MAX_SRV; t++) {
         int dim = h->info.tex_dim[t];
         if (!dim) continue;
-        id<MTLTexture> tex = nil;
+        __unsafe_unretained id<MTLTexture> tex = nil;
         uint32_t v = ctx.srv[st][t];
-        if (v) { D11View *hv = hview(v); tex = hv->is_buffer ? buffer_srv_tex(hv) : hv->tex; }
+        if (v) { __unsafe_unretained D11View *hv = hview(v); tex = hv->is_buffer ? buffer_srv_tex(hv) : hv->tex; }
         if (!tex) tex = dim == DXR_TEXCUBE ? dummy_tex[2] : dim == DXR_TEX3D ? dummy_tex[3] : (dim == DXR_TEX2DARR || dim == DXR_TEX1DARR) ? dummy_tex[1] :
                         (dim == DXR_TEX2D || dim == DXR_TEX1D) ? dummy_tex[0] : nil;
         if (!tex) continue;
         if (frag) [menc setFragmentTexture:tex atIndex:t]; else [menc setVertexTexture:tex atIndex:t];
     }
     for (int s = 0; s < 16; s++) if (h->info.samplers >> s & 1) {
-        id<MTLSamplerState> ss = samp_state(ctx.samp[st][s]);
+        __unsafe_unretained id<MTLSamplerState> ss = samp_state(ctx.samp[st][s]);
         if (frag) [menc setFragmentSamplerState:ss atIndex:s]; else [menc setVertexSamplerState:ss atIndex:s];
     }
 }
@@ -2952,15 +2979,15 @@ static void bind_compute(id<MTLComputeCommandEncoder> e, int st, D11Shader *h) {
     for (int i = 0; i < 14; i++) if (h->info.cbs >> i & 1) {
         uint32_t b = ctx.cb[st][i];
         if (!b) continue;
-        NSUInteger off; id<MTLBuffer> mb = buf_gpu(b, &off);
+        NSUInteger off; __unsafe_unretained id<MTLBuffer> mb = buf_gpu(b, &off);
         [e setBuffer:mb offset:off atIndex:i];
     }
     for (int t = 0; t < DX_MAX_SRV; t++) {
         int dim = h->info.tex_dim[t];
         if (!dim) continue;
-        id<MTLTexture> tex = nil;
+        __unsafe_unretained id<MTLTexture> tex = nil;
         uint32_t v = ctx.srv[st][t];
-        if (v) { D11View *hv = hview(v); tex = hv->is_buffer ? buffer_srv_tex(hv) : hv->tex; }
+        if (v) { __unsafe_unretained D11View *hv = hview(v); tex = hv->is_buffer ? buffer_srv_tex(hv) : hv->tex; }
         if (!tex) tex = dim == DXR_TEXCUBE ? dummy_tex[2] : dim == DXR_TEX3D ? dummy_tex[3] : (dim == DXR_TEX2DARR || dim == DXR_TEX1DARR) ? dummy_tex[1] :
                         (dim == DXR_TEX2D || dim == DXR_TEX1D) ? dummy_tex[0] : nil;
         if (tex) [e setTexture:tex atIndex:t];
@@ -3183,9 +3210,9 @@ static int tess_prepare(D11Shader *vs, D11Shader *hs, D11Shader *ds, int indexed
 }
 static void mdraw_body(int indexed, uint32_t count, uint32_t inst, uint32_t start, int32_t basev, uint32_t start_inst) {
     MTLPrimitiveType pt = MTLPrimitiveTypeTriangle;
-    D11Shader *vs = hshader(ctx.shader[ST_VS]), *ps = hshader(ctx.shader[ST_PS]);
+    __unsafe_unretained D11Shader *vs = hshader(ctx.shader[ST_VS]), *ps = hshader(ctx.shader[ST_PS]);
     int tess = ctx.shader[ST_HS] || ctx.shader[ST_DS];
-    D11Shader *hs = tess && ctx.shader[ST_HS] ? hshader(ctx.shader[ST_HS]) : nil, *ds = tess && ctx.shader[ST_DS] ? hshader(ctx.shader[ST_DS]) : nil;
+    __unsafe_unretained D11Shader *hs = tess && ctx.shader[ST_HS] ? hshader(ctx.shader[ST_HS]) : nil, *ds = tess && ctx.shader[ST_DS] ? hshader(ctx.shader[ST_DS]) : nil;
     if (!mdev || !count || !inst || ctx.shader[ST_GS] ||
         (tess ? (!hs || !ds || !hs->ok || !ds->ok || ctx.topology < 33 || ctx.topology > 64) : !prim11(ctx.topology, &pt)) ||
         !vs || !vs->ok || (ps && !ps->ok) || (indexed && !ctx.ib)) { skip(SK_STATE); return; }
@@ -3247,7 +3274,7 @@ static void mdraw_body(int indexed, uint32_t count, uint32_t inst, uint32_t star
     // vertex buffers
     for (int s = 0; s < VB_MAX; s++) if (slots >> s & 1) {
         if (!ctx.vb[s]) { [menc setVertexBuffer:zero_vb offset:0 atIndex:VB_BASE + s]; continue; }
-        NSUInteger off; id<MTLBuffer> b = buf_gpu(ctx.vb[s], &off);
+        NSUInteger off; __unsafe_unretained id<MTLBuffer> b = buf_gpu(ctx.vb[s], &off);
         [menc setVertexBuffer:b offset:off + ctx.vb_off[s] atIndex:VB_BASE + s];
     }
     [menc setVertexBuffer:zero_vb offset:0 atIndex:ZERO_VB];
@@ -3268,7 +3295,7 @@ static void mdraw_body(int indexed, uint32_t count, uint32_t inst, uint32_t star
         [menc drawPatches:to.ncp_out patchStart:0 patchCount:to.npatch patchIndexBuffer:nil patchIndexBufferOffset:0 instanceCount:1 baseInstance:0];
     } else if (indexed) {
         uint32_t isz = ctx.ib_fmt == 42 ? 4 : 2;
-        NSUInteger off; id<MTLBuffer> ib = buf_gpu(ctx.ib, &off);
+        NSUInteger off; __unsafe_unretained id<MTLBuffer> ib = buf_gpu(ctx.ib, &off);
         [menc drawIndexedPrimitives:pt indexCount:count indexType:isz == 4 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16 indexBuffer:ib
                   indexBufferOffset:off + ctx.ib_off + (NSUInteger)start * isz instanceCount:inst baseVertex:basev baseInstance:start_inst];
     } else {
@@ -3653,15 +3680,15 @@ static void mpresent(uint32_t backbuffer) {
             mem_report();
             if (m_tess_draws) fprintf(stderr, "[d3d11-metal]   tessellation: %.1f draws, %.0f patches per frame\n", (double)m_tess_draws / nf, (double)m_tess_patches / nf);
             m_tess_draws = m_tess_patches = 0;
-            if (popt_on()) fprintf(stderr, "[d3d11-metal]   passes: clears folded %.1f, flushed %.1f, depth unattached %.1f per frame\n",
-                                   (double)m_clears_folded / nf, (double)m_clears_flushed / nf, (double)m_depth_dropped / nf);
+            if (popt_on()) fprintf(stderr, "[d3d11-metal]   passes: clears folded %.1f, flushed %.1f, depth unattached %.1f, kept open %.1f per frame\n",
+                                   (double)m_clears_folded / nf, (double)m_clears_flushed / nf, (double)m_depth_dropped / nf, (double)m_pass_kept / nf);
             fprintf(stderr, "[d3d11-metal]   cpu split: draw translation %.1f ms, waiting for a drawable %.1f ms, rest (game + other D3D calls) %.1f ms\n",
                     (double)m_draw_ns / 1e6 / nf, (double)m_drawable_ns / 1e6 / nf, ((double)m_cpu_ns - m_draw_ns - m_drawable_ns) / 1e6 / nf);
             m_draw_ns = m_drawable_ns = 0;
             if (m_q_issued) fprintf(stderr, "[d3d11-metal]   occlusion: %.0f queries issued, %.0f answered with GPU results (%.0f hidden), %.0f too new (visible), %.0f waits per frame\n",
                                     (double)m_q_issued / nf, (double)m_q_real / nf, (double)m_q_zero / nf, (double)m_q_young / nf, (double)m_q_waited / nf);
             m_q_issued = m_q_real = m_q_zero = m_q_young = m_q_waited = 0;
-            m_clears_folded = m_clears_flushed = m_depth_dropped = 0;
+            m_clears_folded = m_clears_flushed = m_depth_dropped = m_pass_kept = 0;
             m_gpu_us = 0; m_cpu_ns = 0; m_up_ring = m_up_dedicated = m_up_bytes = m_renames = 0;
             t0 = now; f0 = mframe; d0 = m_draws_done; s0 = m_draws_skipped;
         }

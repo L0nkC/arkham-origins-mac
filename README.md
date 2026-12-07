@@ -6,7 +6,7 @@ on your Mac, and its Direct3D 11 graphics run on Metal, including tessellation a
 HBAO+ ambient occlusion and soft shadows (the game's "DX11 Enhanced" options). The original
 Direct3D 9 renderer from version 1 is still there as an option.
 
-No game files are included. You need your own copy of the game from **GOG**.
+No game files are included. You need your own copy of the game from **GOG** or **Steam**.
 
 > [!WARNING]
 > **This port is experimental.** It is a hobby project and not every part of the game has been
@@ -32,9 +32,10 @@ M5 MacBook Air, game at 2560 × 1440 with max settings, upscaled to 4K with Meta
   (16 GB recommended)
 - About 40 GB of free disk space if you start from the GOG installer, 20 GB if you already have
   the game installed
-- Your GOG copy of Batman: Arkham Origins, either:
-  - the offline installer: `setup_batman_arkham_origins_1.0_(37592).exe` and its `.bin` files, or
-  - an installed copy of the game folder (from a Windows PC, for example)
+- Your own copy of Batman: Arkham Origins, one of:
+  - the GOG offline installer: `setup_batman_arkham_origins_1.0_(37592).exe` and its `.bin` files,
+  - an installed GOG game folder (from a Windows PC, for example), or
+  - the Windows game folder of the **Steam** version (see [Steam version](#steam-version))
 - Apple's Command Line Tools and [Homebrew](https://brew.sh). The installer checks for both and
   installs the rest of the build tools for you (Ghidra, OpenJDK, the Unicorn engine, innoextract).
 
@@ -46,7 +47,8 @@ M5 MacBook Air, game at 2560 × 1440 with max settings, upscaled to 4K with Meta
 2. If the window asks for tools, click **Install** / **Install Tools** and wait until it says
    "Build tools are ready".
 3. Drag the GOG installer `.exe` (keep its `.bin` files in the same folder) or your game folder
-   onto the window.
+   (GOG or Steam) onto the window. If the Steam version is already on this Mac, click
+   **Use Steam Copy** instead.
 4. Wait. Analysing and translating the game takes roughly 50 to 100 minutes. Your Mac stays awake
    while it works.
 5. Click **Play**. You'll find the game in `~/Applications/Batman Arkham Origins` (you can change
@@ -54,6 +56,28 @@ M5 MacBook Air, game at 2560 × 1440 with max settings, upscaled to 4K with Meta
 
 If you drop an installed game folder, the game uses it where it is. Don't move or delete that
 folder afterwards.
+
+## Steam version
+
+The Steam edition is supported from version 2.1. Steam itself only offers the game for Windows,
+so you need its Windows files on your Mac. Either:
+
+- copy the `Batman Arkham Origins` folder from `steamapps/common` on a Windows PC, or
+- download it with Valve's [SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD)
+  (`brew install --cask steamcmd`), logged in to your own Steam account:
+
+  ```
+  steamcmd +@sSteamCmdForcePlatformType windows +login <your Steam username> +app_update 209000 validate +quit
+  ```
+
+  This puts the game in `~/Library/Application Support/Steam/steamapps/common/Batman Arkham Origins`,
+  where the installer finds it and offers **Use Steam Copy**.
+
+The installer never changes the Steam folder. It works on a copy in the install folder (an instant
+APFS clone when both are on the same disk, otherwise a full copy of about 15 GB) and converts that
+copy's `BatmanOrigins.exe`. The port provides the Steam functions the game needs (saves,
+achievements, DLC check) itself, so Steam doesn't have to run while you play. Saves stay on your
+Mac (Steam Cloud isn't used; achievements are kept locally), and the Cold, Cold Heart DLC works when its files are in the folder.
 
 ## Playing
 
@@ -88,8 +112,9 @@ Online features and the multiplayer mode aren't supported.
 
 ## Troubleshooting
 
-- **"not the GOG version this port supports"**: only the GOG release (build 37592) is supported.
-  Steam copies differ.
+- **"not a version this port supports"**: supported are the GOG release (build 37592) and the
+  current Steam version. Check that the game folder is complete (SteamCMD: run it again with
+  `validate`).
 - **The build failed**: click **Show Details** in the installer. The full logs are in
   `~/Library/Caches/ArkhamOriginsInstaller`.
 - **Building again**: drop the same files again; finished parts are reused where possible.
