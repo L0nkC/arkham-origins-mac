@@ -153,9 +153,13 @@ def get_game(source, dest):
     if free_gb(dest) < 20:
         fail(f'Not enough free disk space: about 20 GB is needed, {free_gb(dest):.0f} GB is free.')
     game_link.parent.mkdir(parents=True, exist_ok=True)
+    if game_link.is_symlink() and game_link.resolve() != sp.resolve():
+        # an earlier install used another game folder: re-point the link (only the link changes, no game files)
+        log(f'Replacing the link to the previously used game folder ({os.readlink(game_link)}).')
+        game_link.unlink()
     if game_link.is_symlink() or game_link.exists():
         if game_link.resolve() != sp.resolve():
-            fail(f'{game_link} already exists and points somewhere else; remove it first.')
+            fail(f'{game_link} already exists and is not a link to a game folder; move it away first.')
     else:
         game_link.symlink_to(sp.resolve(), target_is_directory=True)
     log(f'Using the installed game in place: {sp}')
@@ -168,7 +172,9 @@ def steam_copy(sp, dest):
     copy = dest / 'game' / 'SinglePlayer'
     exe = copy / 'Binaries/Win32/BatmanOrigins.exe'
     if copy.is_symlink():
-        fail(f'{copy} points to another game folder; remove it first.')
+        # left by an earlier install that used a game folder in place: only the link is removed, never its target
+        log(f'Replacing the link to the previously used game folder ({os.readlink(copy)}); that folder is not changed.')
+        copy.unlink()
     if copy.is_dir() and exe.is_file() and sha256(exe) == EXE_SHA256:
         log(f'Steam copy already prepared: {copy}')
         return copy
@@ -187,8 +193,7 @@ def steam_copy(sp, dest):
     steam_exe = exe.with_name('BatmanOrigins.exe.steam')
     exe.rename(steam_exe)
     if run_logged([sys.executable, str(TOOLS / 'origins/steam2gog.py'), str(steam_exe), str(exe)], dest / 'steam2gog.log'):
-        exe.unlink(missing_ok=True)
-        steam_exe.rename(exe)
+        shutil.rmtree(copy, ignore_errors=True)     # our own copy: removed so the next attempt starts clean
         fail(f'Converting the Steam BatmanOrigins.exe failed; see {dest / "steam2gog.log"}')
     steam_exe.unlink()
     log(f'Using a copy of the Steam game: {copy}')
