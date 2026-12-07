@@ -191,7 +191,7 @@ def main():
         info = dict(
             CFBundleDevelopmentRegion='en', CFBundleExecutable=EXE_NAME, CFBundleName=APP_NAME,
             CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID, CFBundlePackageType='APPL',
-            CFBundleVersion='11', CFBundleShortVersionString='2.1.1', CFBundleInfoDictionaryVersion='6.0',
+            CFBundleVersion='12', CFBundleShortVersionString='2.1.2', CFBundleInfoDictionaryVersion='6.0',
             LSMinimumSystemVersion=target, LSApplicationCategoryType='public.app-category.games',
             NSHighResolutionCapable=True, NSPrefersDisplaySafeAreaCompatibilityMode=False,
             GCSupportedGameControllers=[{'ProfileName': 'ExtendedGamepad'}],

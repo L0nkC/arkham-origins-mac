@@ -36,6 +36,8 @@ static void minit(void);
 static void msurface(uint32_t w, uint32_t h);
 static void mresize(uint32_t w, uint32_t h);
 static void mpresent(uint32_t backbuffer);
+static int pace_mode;
+static void pace_wait(void);
 static void mbuf_created(uint32_t b, uint32_t init);
 static void mbuf_free_versions(uint32_t b);
 static uint32_t mbuf_discard(uint32_t b);
@@ -1145,6 +1147,7 @@ static void Swap_Present(CPU *c) {                // (SyncInterval, Flags)
     }
     ctx.frame_draws = 0;
     mpresent(g_backbuffer);
+    if (pace_mode == 2) pace_wait();
     grave_sweep();
     if (0) {   // (pre-Metal pacing, kept for reference)
         static double next; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -3626,6 +3629,37 @@ static id<MTLTexture> metalfx_up(id<MTLTexture> src, NSUInteger ow, NSUInteger o
     [mfx encodeToCommandBuffer:mcmd];
     return mfx_out;
 }
+// ---- frame pacing ---------------------------------------------------------------------------------------------------
+// The launcher's frame limit. With VSync (limit <= display rate, as FNVApp configures the layer) each drawable is kept on
+// screen for at least 1/limit s, so 60 on a 120 Hz display (or 30 on 60 Hz) gives evenly spaced frames instead of
+// whatever the GPU manages. Without VSync (limit above the display rate, or VSync unticked) a CPU timer holds the limit.
+// Off when ~/Library/Logs/ArkhamOrigins/no-frame-pacing exists at launch (then: present at once, as before).
+static int pace_mode = -1;     // 0 none, 1 minimum duration on present, 2 CPU timer
+static double pace_period;
+static void pace_init(void) {
+    if (pace_mode >= 0) return;
+    int cap = ao_display_max_fps(), hz = ao_display_refresh(); if (hz <= 0) hz = 60;
+    int vs = ao_display_vsync() && cap > 0 && cap <= hz;
+    const char *home = getenv("HOME"); char fp[1024];
+    snprintf(fp, sizeof fp, "%s/Library/Logs/ArkhamOrigins/no-frame-pacing", home ? home : "/tmp");
+    int off = !access(fp, F_OK);
+    pace_mode = off || cap <= 0 ? 0 : vs ? (cap < hz ? 1 : 0) : 2;
+    pace_period = cap > 0 ? 1.0 / cap : 0;
+    fprintf(stderr, "[d3d11-metal] frame pacing: %s (limit %d FPS, display %d Hz, VSync %s)\n",
+            off ? "OFF (no-frame-pacing file)" : pace_mode == 1 ? "each frame shown for at least 1/limit s" :
+            pace_mode == 2 ? "CPU timer" : vs ? "VSync only (limit = display rate)" : "none (unlocked)",
+            cap, hz, vs ? "on" : "off");
+}
+// CPU timer (pace_mode 2): wait for the next frame slot; a late frame starts a new schedule instead of rushing to catch up
+static void pace_wait(void) {
+    static uint64_t next;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), period = (uint64_t)(pace_period * 1e9);
+    if (next > now && next - now <= period) {
+        uint64_t d = next - now; struct timespec ts = {(time_t)(d / 1000000000u), (long)(d % 1000000000u)};
+        nanosleep(&ts, NULL);
+        next += period;
+    } else next = now + period;
+}
 static void mpresent(uint32_t backbuffer) {
     MLOCK
     if (!mdev) { MUNLOCK return; }
@@ -3660,7 +3694,8 @@ static void mpresent(uint32_t backbuffer) {
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             [e endEncoding];
         }
-        if (dr) [mcmd presentDrawable:dr];
+        pace_init();
+        if (dr) { if (pace_mode == 1) [mcmd presentDrawable:dr afterMinimumDuration:pace_period]; else [mcmd presentDrawable:dr]; }
         dispatch_semaphore_t sem = minflight;
         [mcmd addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; dispatch_semaphore_signal(sem); }];
         m_cpu_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - m_frame_start;
