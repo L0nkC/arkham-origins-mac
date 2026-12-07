@@ -1277,7 +1277,7 @@ static pthread_once_t m11lock_once = PTHREAD_ONCE_INIT;
 @implementation D11Tex @end
 @interface D11View : NSObject { @public id<MTLTexture> tex; NSUInteger level, slice, plane; uint32_t res; int is_buffer; uint32_t first, num, fmt; } @end
 @implementation D11View @end
-@interface D11Shader : NSObject { @public DxInfo info; int ok; uint32_t user_in; uint64_t hash; id kpso; NSMutableDictionary<NSNumber *, id<MTLFunction>> *fns; } @end
+@interface D11Shader : NSObject { @public DxInfo info; int ok; int ntex; uint8_t texslot[DX_MAX_SRV]; uint32_t user_in; uint64_t hash; id kpso; NSMutableDictionary<NSNumber *, id<MTLFunction>> *fns; } @end
 @implementation D11Shader @end
 
 static inline id hget(uint32_t o) { return (__bridge id)htab_get(o); }
@@ -1573,6 +1573,60 @@ static int dxgi_typeless(uint32_t f) {
     }
 }
 static uint64_t m_clears_folded, m_clears_flushed, m_depth_dropped, m_pass_kept;
+
+// ---- redundant state filter -----------------------------------------------------------------------------------------
+// What the open render encoder already has bound/set, so draws only send changes to Metal (UE3 re-applies most state on
+// every draw). Reset whenever a new encoder starts. Pointers are safe keys: the command buffer retains everything bound
+// to it (retainedReferences), so a bound object cannot be freed and its address reused while the encoder is open.
+// Off when ~/Library/Logs/ArkhamOrigins/no-state-cache exists at launch.
+typedef struct {
+    void *pso, *dss; int cull, wind, fill, clip, sref, have_bias, have_bc, have_vp, have_sr;
+    float bias[3], bc[4]; MTLViewport vp; MTLScissorRect sr;
+    void *buf[2][31]; NSUInteger boff[2][31];
+    void *tex[2][DX_MAX_SRV]; void *smp[2][16];
+} EncCache;
+static EncCache ec;
+static int ec_on = -1;
+static uint64_t m_ec_skipped, m_ec_sent;
+static void ec_reset(void) {
+    if (ec_on < 0) {
+        const char *home = getenv("HOME"); char fp[1024];
+        snprintf(fp, sizeof fp, "%s/Library/Logs/ArkhamOrigins/no-state-cache", home ? home : "/tmp");
+        ec_on = access(fp, F_OK) != 0;
+        fprintf(stderr, "[d3d11-metal] redundant state filter %s\n", ec_on ? "on" : "OFF (no-state-cache file)");
+    }
+    memset(&ec, 0, sizeof ec);
+    ec.cull = ec.wind = ec.fill = ec.clip = ec.sref = -1;
+}
+// slot written directly (not through the cache): forget what it held
+static inline void ec_forget_vbuf(int i) { ec.buf[0][i] = NULL; }
+static inline void ec_buf(int frag, id<MTLBuffer> b, NSUInteger off, int i) {
+    void *k = (__bridge void *)b;
+    if (ec_on && k && ec.buf[frag][i] == k) {
+        if (ec.boff[frag][i] == off) { m_ec_skipped++; return; }
+        ec.boff[frag][i] = off; m_ec_sent++;
+        if (frag) [menc setFragmentBufferOffset:off atIndex:i]; else [menc setVertexBufferOffset:off atIndex:i];
+        return;
+    }
+    ec.buf[frag][i] = k; ec.boff[frag][i] = off; m_ec_sent++;
+    if (frag) [menc setFragmentBuffer:b offset:off atIndex:i]; else [menc setVertexBuffer:b offset:off atIndex:i];
+}
+static inline void ec_tex(int frag, id<MTLTexture> t, int i) {
+    void *k = (__bridge void *)t;
+    if (ec_on && ec.tex[frag][i] == k) { m_ec_skipped++; return; }
+    ec.tex[frag][i] = k; m_ec_sent++;
+    if (frag) [menc setFragmentTexture:t atIndex:i]; else [menc setVertexTexture:t atIndex:i];
+}
+static inline void ec_smp(int frag, id<MTLSamplerState> ss, int i) {
+    void *k = (__bridge void *)ss;
+    if (ec_on && k && ec.smp[frag][i] == k) { m_ec_skipped++; return; }
+    ec.smp[frag][i] = k; m_ec_sent++;
+    if (frag) [menc setFragmentSamplerState:ss atIndex:i]; else [menc setVertexSamplerState:ss atIndex:i];
+}
+#define EC_INT(field, val, call) do { int v_ = (int)(val); if (ec_on && ec.field == v_) m_ec_skipped++; else { ec.field = v_; m_ec_sent++; call; } } while (0)
+#define EC_OBJ(field, obj, call) do { void *k_ = (__bridge void *)(obj); if (ec_on && k_ && ec.field == k_) m_ec_skipped++; else { ec.field = k_; m_ec_sent++; call; } } while (0)
+#define EC_MEM(have, field, val, call) do { if (ec_on && ec.have && !memcmp(&ec.field, &(val), sizeof ec.field)) m_ec_skipped++; \
+                                            else { ec.have = 1; memcpy(&ec.field, &(val), sizeof ec.field); m_ec_sent++; call; } } while (0)
 
 // ---- textures -----------------------------------------------------------------------------------------------------------
 __attribute__((noinline)) static D11Tex *htex_slow(uint32_t t) {
@@ -1885,6 +1939,7 @@ __attribute__((noinline)) static D11Shader *hshader_slow(uint32_t s) {
     D11Shader *h = hget(s);
     if (h) return h;
     h = [D11Shader new];
+    h->ntex = -1;
     h->fns = [NSMutableDictionary dictionary];
     char err[256];
     pthread_mutex_lock(&shader_lock); ShaderBlob sb = shaders[FG(s, 0)]; pthread_mutex_unlock(&shader_lock);
@@ -2380,6 +2435,7 @@ static int begin_pass(const uint32_t *rtv, uint32_t dsv, uint32_t cmask, const f
     if (!visbuf && occ_enabled()) visbuf = [mdev newBufferWithLength:VIS_SLOTS * 8 options:MTLResourceStorageModeShared];
     if (visbuf) rp.visibilityResultBuffer = visbuf;
     menc = [mcmd renderCommandEncoderWithDescriptor:rp];
+    ec_reset();
     menc_vis = visbuf != nil;
     if (menc && cur_query) query_slot_open();
     if (menc) {
@@ -2929,22 +2985,26 @@ static void bind_stage(int st, D11Shader *h, int frag) {
         uint32_t b = ctx.cb[st][i];
         if (!b) continue;
         NSUInteger off; __unsafe_unretained id<MTLBuffer> mb = buf_gpu(b, &off);
-        if (frag) [menc setFragmentBuffer:mb offset:off atIndex:i]; else [menc setVertexBuffer:mb offset:off atIndex:i];
+        ec_buf(frag, mb, off, i);
     }
-    for (int t = 0; t < DX_MAX_SRV; t++) {
-        int dim = h->info.tex_dim[t];
-        if (!dim) continue;
+    if (h->ntex < 0) {      // slots the shader samples, listed once instead of scanning all DX_MAX_SRV per draw
+        int n = 0;
+        for (int t = 0; t < DX_MAX_SRV; t++) if (h->info.tex_dim[t]) h->texslot[n++] = (uint8_t)t;
+        h->ntex = n;
+    }
+    for (int k = 0; k < h->ntex; k++) {
+        int t = h->texslot[k], dim = h->info.tex_dim[t];
         __unsafe_unretained id<MTLTexture> tex = nil;
         uint32_t v = ctx.srv[st][t];
         if (v) { __unsafe_unretained D11View *hv = hview(v); tex = hv->is_buffer ? buffer_srv_tex(hv) : hv->tex; }
         if (!tex) tex = dim == DXR_TEXCUBE ? dummy_tex[2] : dim == DXR_TEX3D ? dummy_tex[3] : (dim == DXR_TEX2DARR || dim == DXR_TEX1DARR) ? dummy_tex[1] :
                         (dim == DXR_TEX2D || dim == DXR_TEX1D) ? dummy_tex[0] : nil;
         if (!tex) continue;
-        if (frag) [menc setFragmentTexture:tex atIndex:t]; else [menc setVertexTexture:tex atIndex:t];
+        ec_tex(frag, tex, t);
     }
     for (int s = 0; s < 16; s++) if (h->info.samplers >> s & 1) {
         __unsafe_unretained id<MTLSamplerState> ss = samp_state(ctx.samp[st][s]);
-        if (frag) [menc setFragmentSamplerState:ss atIndex:s]; else [menc setVertexSamplerState:ss atIndex:s];
+        ec_smp(frag, ss, s);
     }
 }
 static int prim11(uint32_t t, MTLPrimitiveType *pt) {
@@ -3237,29 +3297,36 @@ static void mdraw_body(int indexed, uint32_t count, uint32_t inst, uint32_t star
         p = pipeline(vs, ps, &slots, &ok);
     }
     if (!ok) { if (pipe_pending) { m_pending_skips++; m_draws_skipped++; } else skip(SK_PIPE); return; }
-    [menc setRenderPipelineState:p];
+    EC_OBJ(pso, p, [menc setRenderPipelineState:p]);
     // rasterizer
     const uint32_t *rw = ctx.rast ? (const uint32_t *)(void *)(MEM + F(ctx.rast, 0)) : NULL;
     uint32_t cull = rw ? rw[1] : 3, ccw = rw ? rw[2] : 0, clip = rw ? rw[6] : 1, scis = rw ? rw[7] : 0;
-    [menc setCullMode:cull == 2 ? MTLCullModeFront : cull == 3 ? MTLCullModeBack : MTLCullModeNone];
-    [menc setFrontFacingWinding:ccw ? MTLWindingCounterClockwise : MTLWindingClockwise];
-    [menc setTriangleFillMode:rw && rw[0] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-    [menc setDepthClipMode:clip ? MTLDepthClipModeClip : MTLDepthClipModeClamp];
+    MTLCullMode cm = cull == 2 ? MTLCullModeFront : cull == 3 ? MTLCullModeBack : MTLCullModeNone;
+    MTLWinding wm = ccw ? MTLWindingCounterClockwise : MTLWindingClockwise;
+    MTLTriangleFillMode fm = rw && rw[0] == 2 ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
+    MTLDepthClipMode dcm = clip ? MTLDepthClipModeClip : MTLDepthClipModeClamp;
+    EC_INT(cull, cm, [menc setCullMode:cm]);
+    EC_INT(wind, wm, [menc setFrontFacingWinding:wm]);
+    EC_INT(fill, fm, [menc setTriangleFillMode:fm]);
+    EC_INT(clip, dcm, [menc setDepthClipMode:dcm]);
     if (rw && (rw[3] || rw[5])) {
         float clampv, slope; memcpy(&clampv, rw + 4, 4); memcpy(&slope, rw + 5, 4);
         // D24 units are 2^-24; a float depth buffer's unit is 2^(exponent(z) - 23), which is the same 2^-24 for z in [0.5, 1)
         // where nearly all scene depth lies, so the value carries over unscaled
         float units = (float)(int32_t)rw[3];
-        [menc setDepthBias:units slopeScale:slope clamp:clampv];
-    } else [menc setDepthBias:0 slopeScale:0 clamp:0];
+        float bias[3] = {units, slope, clampv};
+        EC_MEM(have_bias, bias, bias, [menc setDepthBias:units slopeScale:slope clamp:clampv]);
+    } else { float bias[3] = {0, 0, 0}; EC_MEM(have_bias, bias, bias, [menc setDepthBias:0 slopeScale:0 clamp:0]); }
     // depth/stencil
-    [menc setDepthStencilState:pass_dpf != MTLPixelFormatInvalid ? dss_state(ctx.dss) : dss_off];
-    [menc setStencilReferenceValue:ctx.stencil_ref & 0xFF];
-    [menc setBlendColorRed:ctx.blend_factor[0] green:ctx.blend_factor[1] blue:ctx.blend_factor[2] alpha:ctx.blend_factor[3]];
+    __unsafe_unretained id<MTLDepthStencilState> ds_ = pass_dpf != MTLPixelFormatInvalid ? dss_state(ctx.dss) : dss_off;
+    EC_OBJ(dss, ds_, [menc setDepthStencilState:ds_]);
+    EC_INT(sref, ctx.stencil_ref & 0xFF, [menc setStencilReferenceValue:ctx.stencil_ref & 0xFF]);
+    float bc_[4] = {ctx.blend_factor[0], ctx.blend_factor[1], ctx.blend_factor[2], ctx.blend_factor[3]};
+    EC_MEM(have_bc, bc, bc_, [menc setBlendColorRed:bc_[0] green:bc_[1] blue:bc_[2] alpha:bc_[3]]);
     // viewport / scissor
     MTLViewport vp = {0, 0, pass_w, pass_h, 0, 1};
     if (ctx.nviewports) { const float *v = ctx.viewport[0]; vp = (MTLViewport){v[0], v[1], v[2], v[3], v[4], v[5]}; }
-    [menc setViewport:vp];
+    EC_MEM(have_vp, vp, vp, [menc setViewport:vp]);
     MTLScissorRect sr = {0, 0, pass_w, pass_h};
     if (scis && ctx.nscissors) {
         int32_t l = ctx.scissor[0][0], t = ctx.scissor[0][1], r = ctx.scissor[0][2], b = ctx.scissor[0][3];
@@ -3270,20 +3337,20 @@ static void mdraw_body(int indexed, uint32_t count, uint32_t inst, uint32_t star
         if (r <= l || b <= t) { skip(SK_SCISSOR); return; }
         sr = (MTLScissorRect){(NSUInteger)l, (NSUInteger)t, (NSUInteger)(r - l), (NSUInteger)(b - t)};
     }
-    [menc setScissorRect:sr];
+    EC_MEM(have_sr, sr, sr, [menc setScissorRect:sr]);
     // vertex buffers
     for (int s = 0; s < VB_MAX; s++) if (slots >> s & 1) {
-        if (!ctx.vb[s]) { [menc setVertexBuffer:zero_vb offset:0 atIndex:VB_BASE + s]; continue; }
+        if (!ctx.vb[s]) { ec_buf(0, zero_vb, 0, VB_BASE + s); continue; }
         NSUInteger off; __unsafe_unretained id<MTLBuffer> b = buf_gpu(ctx.vb[s], &off);
-        [menc setVertexBuffer:b offset:off + ctx.vb_off[s] atIndex:VB_BASE + s];
+        ec_buf(0, b, off + ctx.vb_off[s], VB_BASE + s);
     }
-    [menc setVertexBuffer:zero_vb offset:0 atIndex:ZERO_VB];
+    ec_buf(0, zero_vb, 0, ZERO_VB);
     if (tess) {
         bind_stage(ST_DS, ds, 0);
         uint32_t dp[4] = {0, 0, to.ocs, to.pcs};
-        [menc setVertexBytes:dp length:16 atIndex:14];
-        [menc setVertexBuffer:to.cp offset:to.cp_off atIndex:16];
-        [menc setVertexBuffer:to.pc offset:to.pc_off atIndex:17];
+        [menc setVertexBytes:dp length:16 atIndex:14]; ec_forget_vbuf(14);
+        ec_buf(0, to.cp, to.cp_off, 16);
+        ec_buf(0, to.pc, to.pc_off, 17);
         [menc setTessellationFactorBuffer:to.tf offset:to.tf_off instanceStride:0];
     } else bind_stage(ST_VS, vs, 0);
     if (ps) bind_stage(ST_PS, ps, 1);
@@ -3682,6 +3749,8 @@ static void mpresent(uint32_t backbuffer) {
             m_tess_draws = m_tess_patches = 0;
             if (popt_on()) fprintf(stderr, "[d3d11-metal]   passes: clears folded %.1f, flushed %.1f, depth unattached %.1f, kept open %.1f per frame\n",
                                    (double)m_clears_folded / nf, (double)m_clears_flushed / nf, (double)m_depth_dropped / nf, (double)m_pass_kept / nf);
+            fprintf(stderr, "[d3d11-metal]   state calls: %.0f sent, %.0f skipped as unchanged per frame\n", (double)m_ec_sent / nf, (double)m_ec_skipped / nf);
+            m_ec_sent = m_ec_skipped = 0;
             fprintf(stderr, "[d3d11-metal]   cpu split: draw translation %.1f ms, waiting for a drawable %.1f ms, rest (game + other D3D calls) %.1f ms\n",
                     (double)m_draw_ns / 1e6 / nf, (double)m_drawable_ns / 1e6 / nf, ((double)m_cpu_ns - m_draw_ns - m_drawable_ns) / 1e6 / nf);
             m_draw_ns = m_drawable_ns = 0;

@@ -128,13 +128,17 @@ def main():
                 flags += ['-I', str(unicorn / 'include')]
             if src.suffix == '.m':
                 flags += ['-fobjc-arc', '-Wno-deprecated-declarations']
-            # StaticLoadObject: the host wraps it to emulate its catch (TCHAR*) block (shims_origins.c)
+            # host stand-ins (shims_origins.c): StaticLoadObject is wrapped to emulate its catch (TCHAR*) block;
+            # the CRT memcmp is replaced by a native one. The translated definitions are renamed to *_body.
             patched = None
-            old = b'void g_491a90(CPU *c){RT_ENTER(0x491a90u);'
-            if args.generated and src.parent.resolve() == args.generated.resolve() and old in content:
-                content = content.replace(old, b'void g_491a90_body(CPU *c){RT_ENTER(0x491a90u);', 1)
-                patched = tmp / f'patched-{idx}-{src.name}'
-                patched.write_bytes(content)
+            if args.generated and src.parent.resolve() == args.generated.resolve():
+                for fn in (b'491a90', b'41ee90'):
+                    old = b'void g_' + fn + b'(CPU *c){'       # the definition (declarations end in ';')
+                    if old in content:
+                        content = content.replace(old, b'void g_' + fn + b'_body(CPU *c){', 1)
+                        patched = tmp / f'patched-{idx}-{src.name}'
+                if patched:
+                    patched.write_bytes(content)
             key = hashlib.sha256(config + json.dumps(base + flags).encode() + src.name.encode() + content).hexdigest()
             stored = args.cache / (key + '.o') if args.cache else None
             if stored and stored.exists() and old_manifest.get(stored.name) == digest(stored):
@@ -187,7 +191,7 @@ def main():
         info = dict(
             CFBundleDevelopmentRegion='en', CFBundleExecutable=EXE_NAME, CFBundleName=APP_NAME,
             CFBundleDisplayName=APP_NAME, CFBundleIdentifier=BUNDLE_ID, CFBundlePackageType='APPL',
-            CFBundleVersion='10', CFBundleShortVersionString='2.1.0', CFBundleInfoDictionaryVersion='6.0',
+            CFBundleVersion='11', CFBundleShortVersionString='2.1.1', CFBundleInfoDictionaryVersion='6.0',
             LSMinimumSystemVersion=target, LSApplicationCategoryType='public.app-category.games',
             NSHighResolutionCapable=True, NSPrefersDisplaySafeAreaCompatibilityMode=False,
             GCSupportedGameControllers=[{'ProfileName': 'ExtendedGamepad'}],

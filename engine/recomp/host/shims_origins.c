@@ -910,6 +910,17 @@ uint32_t origins_language_id(void) { return game_lang()->langid; }
 // 0x49208f, which logs or rethrows according to LoadFlags) on the try's saved ESP ([ebp-0x10]), and resume
 // at the continuation it returns (0x49205b: frees the name copy, returns Result, restores registers).
 // Destructors of the frames between the throw and here are skipped (a few leaked temporaries).
+// ---- native memcmp ---------------------------------------------------------------------------------
+// 0x41ee90 is the CRT memcmp (cdecl: buf1, buf2, count; returns -1/0/+1, keeps ESI/EDI). The translated
+// version compares a dword per step through emulated flags and is ~2.5% of the render thread; the build
+// renames it to g_41ee90_body (unused) and this native one stands in.
+void g_41ee90(CPU *c) {
+    uint32_t esp = REG(c, R_ESP);
+    uint32_t a = G32(esp + 4), b = G32(esp + 8), n = G32(esp + 12);
+    int r = n ? memcmp(MEM + a, MEM + b, n) : 0;
+    ST(c->r + 644, G32(esp), 4);          // as the translated RET does
+    RET(c, r < 0 ? 0xffffffffu : r > 0 ? 1u : 0u, 0);
+}
 void g_491a90_body(CPU *c);
 void g_49208f(CPU *c);
 void g_49205b(CPU *c);
