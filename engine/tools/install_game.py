@@ -205,7 +205,7 @@ def verify_game(sp, modules_manifest):
         if m['source'] in OPTIONAL_DLLS and not p.exists():
             continue
         if not p.is_file() or sha256(p) != m['sha256']:
-            fail(f'Game file {m["source"]} is missing or different from the supported GOG version.')
+            fail(f'Game file {m["source"]} is missing or different from the supported game version (GOG build 37592 or the current Steam version).')
     for need in ('BMGame/CookedPCConsole', 'BMGame/Config/DefaultEngine.ini'):
         if not (sp / need).exists():
             fail(f'The game installation is incomplete: {need} is missing.')

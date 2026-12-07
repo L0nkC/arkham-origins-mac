@@ -1290,7 +1290,7 @@ static BOOL nintendo_swap_enabled(void) {
         while (!valid(root)) {
             NSOpenPanel *panel = [NSOpenPanel openPanel];
             panel.canChooseDirectories = YES; panel.canChooseFiles = NO; panel.allowsMultipleSelection = NO;
-            panel.message = @"Choose the Batman: Arkham Origins game folder (the GOG install, or its SinglePlayer folder).";
+            panel.message = @"Choose the Batman: Arkham Origins game folder (Steam or GOG, or its SinglePlayer folder).";
             panel.prompt = @"Use This Folder";
             if ([panel runModal] != NSModalResponseOK || !panel.URL) break;
             NSURL *pick = panel.URL, *sp = [pick URLByAppendingPathComponent:@"SinglePlayer" isDirectory:YES];

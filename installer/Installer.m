@@ -1,4 +1,4 @@
-// Arkham Origins Installer: drop your GOG or Steam copy of Batman: Arkham Origins on the window and it builds a native
+// Arkham Origins Installer: drop your Steam or GOG copy of Batman: Arkham Origins on the window and it builds a native
 // Apple Silicon app from it (engine/tools/install_game.py does the work; this is the window around it).
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -80,7 +80,7 @@ static NSString *ToolPath(void) {
     if (!self.enabled) return;
     NSOpenPanel *op = [NSOpenPanel openPanel];
     op.canChooseFiles = YES; op.canChooseDirectories = YES; op.allowsMultipleSelection = NO;
-    op.message = @"Choose the GOG installer (setup_batman_arkham_origins….exe) or your installed game folder (GOG or Steam).";
+    op.message = @"Choose your Batman: Arkham Origins game folder (Steam or GOG), or the GOG installer (setup_batman_arkham_origins….exe).";
     if ([op runModal] == NSModalResponseOK && op.URL) [self.delegate dropView:self receivedURL:op.URL];
 }
 @end
@@ -119,14 +119,14 @@ static NSString *ToolPath(void) {
     NSTextField *title = [NSTextField labelWithString:@"Batman: Arkham Origins for Apple Silicon"];
     title.font = [NSFont systemFontOfSize:20 weight:NSFontWeightBold];
     NSTextField *intro = [NSTextField wrappingLabelWithString:
-        @"This builds a native Mac version of the game from your own GOG or Steam copy. No game files are included or downloaded: "
+        @"This builds a native Mac version of the game from your own Steam or GOG copy. No game files are included or downloaded: "
         @"everything is made on this Mac from your copy. It takes about 45–90 minutes."];
     intro.textColor = NSColor.secondaryLabelColor;
     [intro.widthAnchor constraintEqualToConstant:560].active = YES;
 
     self.drop = [[DropView alloc] initWithFrame:NSZeroRect];
     self.drop.delegate = self;
-    self.drop.message = @"Drop the GOG installer (setup_batman_arkham_origins….exe with its .bin files)\nor your installed game folder (GOG or Steam) here — or click to choose";
+    self.drop.message = @"Drop your game here: the Steam or GOG game folder (Batman Arkham Origins),\nor the GOG installer (setup_batman_arkham_origins….exe with its .bin files). Or click to choose.";
 
     // Steam keeps the game in a hidden Library folder: offer it directly when it is there
     NSString *steamGame = [NSHomeDirectory() stringByAppendingPathComponent:
